@@ -255,6 +255,23 @@ def run_import(
         events.append(StepEvent("cancelled", "已停止", False,
                                 f"停在第 {len(events)} 步，DIALux 里是半成品",
                                 events[-1].progress if events else 0.0))
+    else:
+        # 缺陷 8 兜底（2026-10-29）：开头那次 auto_answer_save_prompt 只能清掉
+        # 「上一次留下的脏状态」，管不了本次导入第 10 步保存之后 DIALux 现弹的
+        # 「保存 <工程名> 的修改吗」。真机实测：不在结尾补一次，那个模态框会挂着
+        # 把主窗口 UIA 后代压成 3 个，后续任何动作都报「找不到菜单」，把人往
+        # 完全错的方向带。这里只点形状确认为保存确认的框（见 autosave.ps1 的硬闸：
+        # 同窗口内 Yes+No 两个按钮 + 至少一个 Edit），其它模态框一律不碰。
+        answered = auto_answer_save_prompt(process_name)
+        if answered and events and events[-1].name == "done":
+            # 不新增 step 名字：succeeded() 要求最后一步是 done，插一个 post-save
+            # 会让整轮被判失败。证据并进 done 的 detail，照样可观察。
+            tail = f"导入后应答保存框 {answered} 个"
+            events[-1] = StepEvent(
+                events[-1].name, events[-1].title, events[-1].ok,
+                (events[-1].detail + " | " + tail) if events[-1].detail else tail,
+                events[-1].progress,
+            )
     return events
 
 
