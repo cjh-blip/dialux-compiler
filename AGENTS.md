@@ -104,6 +104,8 @@
 - **编码问题（GBK vs UTF-8）**：Windows 中文环境下子进程输出、文件读写必须显式声明 `encoding="utf-8", errors="replace"`，这是 test_smoke 编码 bug 的教训。
   - **2026-10-22 第十批修正补充（第九枪 ui= 损耗实证）**：PowerShell 5.1 向重定向管道写的非 ASCII 字节按**机器 OEM 码表**（中文机＝GBK/cp936），对这种管道盲读 utf-8+replace 会把中文现场变成 U+FFFD（EF BF BD）。report 链改法＝ps1 头部显式声明 `[Console]::OutputEncoding=UTF8` ＋ python 二进制读行走 `_decode_pipe`（utf-8 先、gbk 兜底）；断言见 `tests/test_report_pipe_encoding.py`。其余 runner（ugr/driver/luminaire/furniture 等）仍是旧盲读口径，同病未修、待样本触发再跟进。
 - **None/空值必须有兜底**：`KeyMouseExecutor._locate_control` 这类控件定位函数，找不到时要么返回明确的 `None` 让上层走降级，要么抛明确异常，不能静默失败。
+- **兜底动作不许反噬主流程**：给已成功的流程补一个补救/清理/应答步骤时，这一步自己出任何异常都不能把整轮判成失败。写法：`try/except` 只记 `logger.warning` 并写清「不影响本次结果」，返回值先置默认（2026-10-30 缺陷 8：`auto_answer_save_prompt` 裸调，一旦抛异常就把一次已导好的工程报成失败）。同类：**发按键类复位（ESC 等）前必须先抢回主窗口焦点并回读确认**，焦点还在模态框上时按 ESC 关掉的是那个框，复位变成带副作用的空动作。
+- **兜底要有测试钉住**：没有测试的兜底路径下次改动就会退化。断言要能因为「去掉 try/except」或「把重试次数改小」而变红（2026-10-30 变异验证口径）。
 
 ### 4. 风格与可维护（ruff 不放宽）
 - **E702（多语句一行）**：拆成多行。
