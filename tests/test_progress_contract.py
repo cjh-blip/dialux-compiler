@@ -245,3 +245,62 @@ def test_auto_answer_returns_zero_on_script_error(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", boom)
     assert auto_answer_save_prompt() == 0
+
+
+def test_post_import_save_prompt_hardening_keeps_success(monkeypatch):
+    """缺陷 8 兜底的三处加固：出异常不许反噬主流程，框晚到要短重试。
+
+    proc 与应答函数全用桩，不碰真机。注意 run_import 开头还有一次 pre-flight
+    调用（清上一次留下的脏状态），所以桩按调用序号回应时，第 1 次是 pre-flight，
+    第 2 次起才是导入后的兜底——下面两段都按这个口径数。
+    """
+    import subprocess
+    import time
+
+    import src.executor.uia.driver as drv
+
+    sleeps = []
+
+    class FakeProc:
+        def __init__(self):
+            self.stdout = iter(["STEP attach ok\n", "STEP done ok\n"])
+            self.stderr = io.StringIO("")
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            pass
+
+    def _run(answer):
+        seen = [0]
+
+        def _counted(_name):
+            seen[0] += 1
+            return answer(seen[0])
+
+        monkeypatch.setattr("src.executor.uia.driver.cancel_file_dialogs",
+                            lambda *a, **k: 0)
+        monkeypatch.setattr("src.executor.uia.driver.blocking_dialogs",
+                            lambda *a, **k: [])
+        monkeypatch.setattr("src.executor.uia.driver.auto_answer_save_prompt", _counted)
+        monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: FakeProc())
+        monkeypatch.setattr(time, "sleep", lambda s: sleeps.append(s))
+        return drv.run_import("x.stf")
+
+    # ① 异常路径：导入已经成功，兜底炸了也不许把整轮判成失败，也不许凭空编证据。
+    def _boom(_n):
+        raise RuntimeError("UIA element recycled")
+
+    ev = _run(lambda n: 0 if n == 1 else _boom(n))
+    assert drv.succeeded(ev)
+    assert ev[-1].name == "done"
+    assert ev[-1].detail == ""       # 没答成，done 的 detail 不许挂一条假证据
+    assert sleeps == []               # 异常不重试：不白等
+
+    # ② 短重试：导入后第 1 次扑空、第 2 次得 2 个框 → 只睡一次 400ms，answered 记到 2。
+    sleeps.clear()
+    ev = _run(lambda n: 0 if n <= 2 else 2)
+    assert drv.succeeded(ev)
+    assert sleeps == [0.4]
+    assert "应答保存框 2 个" in ev[-1].detail

@@ -157,6 +157,11 @@ def cancel_file_dialogs(process_name: str = "DIALux_x64") -> int:
     return n
 
 
+# 缺陷 8 兜底的时序参数：``proc.wait()`` 返回时保存框可能还在路上，单查一次会
+# 扑空。最多 3 次、间隔 400ms、命中即停 → 代价上限 1.2 s（真机上第一次通常就中）。
+SAVE_PROMPT_TRIES = 3
+SAVE_PROMPT_GAP_S = 0.4
+
 
 def run_import(
     stf_path: str | Path,
@@ -196,6 +201,7 @@ def run_import(
             "不自动点是因为它可能是「是否保存更改」这类会丢工作的问题。"
         )
 
+    # 禁触：房间下拉（缺陷 9），任何自动化路径都不许点
     cmd = [
         "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", str(DRIVER_PS1),
@@ -262,7 +268,30 @@ def run_import(
         # 把主窗口 UIA 后代压成 3 个，后续任何动作都报「找不到菜单」，把人往
         # 完全错的方向带。这里只点形状确认为保存确认的框（见 autosave.ps1 的硬闸：
         # 同窗口内 Yes+No 两个按钮 + 至少一个 Edit），其它模态框一律不碰。
-        answered = auto_answer_save_prompt(process_name)
+        #
+        # 三处加固（2026-10-30 Mac 审阅）：
+        #   ① 兜底不许反噬主流程。这一步跑在「导入已经成功」之后，它自己出任何
+        #      异常都不能把整轮结果拉成失败，所以整段包 try/except，只记 warning。
+        #      异常不重试：能冒到 Python 这层的（脚本缺失、解释器起不来）是机制
+        #      坏了，再试两次只是白等 0.8 s。
+        #   ② 时序短重试：proc.wait() 返回时保存框可能还在路上，只查一次会扑空。
+        #   ③ 没跑到 done 但答过框，也要留痕——step 名与 done 判据都不动。
+        import time
+
+        answered = 0
+        for attempt in range(SAVE_PROMPT_TRIES):
+            try:
+                answered = auto_answer_save_prompt(process_name)
+            except Exception as exc:  # noqa: BLE001 - 见 ①
+                logger.warning(
+                    "导入后应答保存框出异常：%s（不影响本次导入结果；"
+                    "若保存框仍挂在 DIALux 上，需要人工点一次）", exc)
+                answered = 0
+                break
+            if answered:
+                break
+            if attempt < SAVE_PROMPT_TRIES - 1:
+                time.sleep(SAVE_PROMPT_GAP_S)
         if answered and events and events[-1].name == "done":
             # 不新增 step 名字：succeeded() 要求最后一步是 done，插一个 post-save
             # 会让整轮被判失败。证据并进 done 的 detail，照样可观察。
@@ -272,6 +301,11 @@ def run_import(
                 (events[-1].detail + " | " + tail) if events[-1].detail else tail,
                 events[-1].progress,
             )
+        elif answered:
+            # 没跑到 done（半途失败或被取消）：答过框的事实不能就这么丢了。
+            logger.warning(
+                "导入后应答保存框 %d 个，但驱动没跑到 done（末步 %s），本次不算成功",
+                answered, events[-1].name if events else "无")
     return events
 
 
