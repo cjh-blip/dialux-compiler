@@ -59,6 +59,12 @@ namespace RP {
     [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+    // DEFECT 7 RESCUE (Mac review 2026-10-29): a REAL ESC keystroke for the
+    // failure path only. keybd_event, not a posted WM_KEYDOWN: the reset has
+    // to act like the key a user presses, and only AFTER Focus-Main read back
+    // that the MAIN window owns the foreground -- otherwise that same ESC
+    // closes whatever dialog is fronting it. 0x1B = VK_ESCAPE, 0x0002 = KEYUP.
+    [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
     [DllImport("user32.dll")] public static extern bool AttachThreadInput(int a, int b, bool f);
     [DllImport("kernel32.dll")] public static extern int GetCurrentThreadId();
     [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr h, ref int pid);
@@ -446,6 +452,25 @@ function ClickCenter([object]$el) {
     Start-Sleep -Milliseconds 150
     [RP.U]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
     [RP.U]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+}
+function Focus-Main([IntPtr]$h) {
+    # DEFECT 7 RESCUE, step (1) (Mac review 2026-10-29): bring the MAIN window
+    # back to the foreground so the ESC that follows acts on the TOOL. If a
+    # dialog (save / rename / print) still owns the foreground, ESC closes
+    # THAT dialog instead of resetting the tool strip -- the reset would be a
+    # no-op with a side effect. Same AttachThreadInput dance as the re-acquire
+    # further down; returns 1 only when a read-back confirms the move.
+    $hFgA = [RP.U]::GetForegroundWindow()
+    $tidA = 0
+    if ($hFgA -ne [IntPtr]::Zero) { [void][RP.U]::GetWindowThreadProcessId($hFgA, [ref]$tidA) }
+    $tidMeA = [RP.U]::GetCurrentThreadId()
+    $attA = $false
+    if ($tidA -ne 0 -and $tidA -ne $tidMeA) { $attA = [RP.U]::AttachThreadInput($tidMeA, $tidA, $true) }
+    [void][RP.U]::SetForegroundWindow($h)
+    if ($attA) { [void][RP.U]::AttachThreadInput($tidMeA, $tidA, $false) }
+    Start-Sleep -Milliseconds 250
+    if ([RP.U]::GetForegroundWindow().ToInt64() -eq $h.ToInt64()) { return 1 }
+    return 0
 }
 function Wait-Dialog([int]$ms, [IntPtr]$skipHwnd, [string]$step = 'report-mode') {
     # Wait for a visible #32770 OWNED BY DIALUX, optionally skipping one hwnd.
@@ -1432,10 +1457,131 @@ if ($tabs2 -ne $null) {
         }
     }
 }
+# ---- DEFECT 7 RESCUE (Mac review 2026-10-29) ---------------------------
+# The gate predicate is NOT touched: print_btn==1 stays the only way through.
+# This block runs on the FAILURE path only -- the click above already failed
+# to confirm -- and spends a BOUNDED amount of work on the three things Mac
+# pinned. No new pass criterion, no coordinate click:
+#   (1) refocus MAIN, then send ESC (reset). Focus first: with a dialog in
+#       front, that same ESC closes the DIALOG instead of resetting the tool
+#       (Mac's note) -- the reset would be a no-op with a side effect.
+#   (2) RE-READ the modebar from scratch every round: container, tab set,
+#       selected tab, print button. No decision below rides on a pre-click
+#       read.
+#   (3) retry BY NAME (element Name / AutomationId), never by pixel: this
+#       path carries no SetCursorPos and no mouse_event. ResultMode is
+#       excluded on purpose -- selecting it switches to the CALCULATION page
+#       (seventh-gun probe), the three-gun failure the eighth batch removed.
+# Cap = $ModeRetryCap rounds; exhausted -> the honest failure line below.
+$ModeRetryCap = 3
+$escSent = 0
+$escSkip = 'na'
+$retryN = 0
+$retryAct = 'none'
+$retryName = 'miss'
+$freshScene = 'na'
+$repW2 = -join ([char[]]@(0x62A5, 0x8868))   # report (CJK), same word as the scan
 if ($printBtn -ne 1) {
-    # human-readable failure: the click happened (or was skipped) but the
-    # report page did not confirm -- full scene, no conclusion words
-    Fail 'report-mode' ("report-mode-not-confirmed via=modebar-scan word={0} click={1} selected='{2}' readback={3} legacy={4} target_selected={5} target_pat={6} same={7} container={8} anc={9} crect={10} coff={11} read_err={12} print_btn={13} tfind={14} hits='{15}'" -f $hitWord, $clickVia, (Esc $selName), $readback, $legacy, $targetSel, $targetPat, $sameRid, $containerVia, $ancState, $crect, $coff, $readErr, $printBtn, $tfind, (($hits -join ' ; ')))
+    while ($retryN -lt $ModeRetryCap) {
+        $retryN++
+        # (1) main window first, THEN the ESC key
+        if ((Focus-Main $hMain) -eq 1) {
+            [RP.U]::keybd_event(0x1B, 0, 0x0000, [UIntPtr]::Zero)
+            Start-Sleep -Milliseconds 60
+            [RP.U]::keybd_event(0x1B, 0, 0x0002, [UIntPtr]::Zero)
+            $escSent++
+            Start-Sleep -Milliseconds 300
+        } else {
+            # a dialog still owns the foreground: ESC now would close IT.
+            # Record and stop -- acting behind a modal is the blind click
+            # this repo bans.
+            $escSkip = 'focus-not-main'
+            break
+        }
+        # (2) re-read the modebar from scratch (never the pre-click values)
+        $tabs5 = ById 'ModeSelectionTabControl' 1500
+        $all5 = $null
+        $n5 = 0
+        $sel5 = ''
+        if ($tabs5 -ne $null) {
+            $tc5 = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::TabItem)
+            try { $all5 = $tabs5.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tc5) } catch { $all5 = $null }
+        }
+        if ($all5 -ne $null) {
+            $n5 = $all5.Count
+            for ($i5 = 0; $i5 -lt $all5.Count; $i5++) {
+                $f5 = 'err'
+                try {
+                    $v5 = $all5.Item($i5).Current.IsSelected
+                    if ($null -eq $v5) { $f5 = 'null' } elseif ($v5) { $f5 = '1' } else { $f5 = '0' }
+                } catch { $readErr++ }
+                if ($f5 -ne '1') { continue }
+                try { $sel5 = [string]$all5.Item($i5).Current.Name } catch { $sel5 = 'unreadable' }
+                break
+            }
+        }
+        $pe5 = ById 'ButtonPrintDocument' 1200
+        $printBtn = 0
+        if ($pe5 -ne $null) { $printBtn = 1 }
+        $freshScene = ("n={0} sel='{1}' print_btn={2}" -f $n5, (Esc $sel5), $printBtn)
+        if ($printBtn -eq 1) {
+            if ($sel5 -ne '') { $selName = $sel5; $readback = 'selected-tab' }
+            break
+        }
+        # (3) retry BY NAME -- report word only, ResultMode excluded.
+        $byN = $null
+        if ($all5 -ne $null) {
+            for ($j5 = 0; $j5 -lt $all5.Count; $j5++) {
+                $nm5 = ''
+                try { $nm5 = [string]$all5.Item($j5).Current.Name } catch { $nm5 = '' }
+                if ($nm5 -eq '') { continue }
+                if ($nm5 -match 'ResultMode') { continue }
+                if ($nm5.IndexOf($repW2) -ge 0 -or $nm5 -match 'Report|report') {
+                    $byN = $all5.Item($j5)
+                    $retryName = (Esc $nm5)
+                    if ($retryName.Length -gt 32) { $retryName = $retryName.Substring(0, 32) }
+                    break
+                }
+            }
+        }
+        if ($byN -eq $null) {
+            $retryAct = 'name-miss'
+        } else {
+            try {
+                $byN.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                $retryAct = 'invoke'
+            } catch {
+                try {
+                    $byN.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                    $retryAct = 'select'
+                } catch {
+                    $retryAct = 'no-pattern'
+                }
+            }
+            Start-Sleep -Milliseconds 700
+            $pe6 = ById 'ButtonPrintDocument' 900
+            $printBtn = 0
+            if ($pe6 -ne $null) { $printBtn = 1 }
+            $freshScene = ("n={0} sel='{1}' print_btn={2} act={3}" -f $n5, (Esc $sel5), $printBtn, $retryAct)
+            if ($printBtn -eq 1) {
+                if ($sel5 -ne '') { $selName = $sel5; $readback = 'selected-tab' }
+                break
+            }
+        }
+    }
+    # (2) last look before judging: the verdict below judges THIS read
+    $peF = ById 'ButtonPrintDocument' 600
+    $printBtn = 0
+    if ($peF -ne $null) { $printBtn = 1 }
+    $freshScene = ("gate sel='{0}' print_btn={1}" -f (Esc $selName), $printBtn)
+}
+if ($printBtn -ne 1) {
+    # human-readable failure: the click happened (or was skipped), every rescue
+    # round is spent and the FRESH read still does not show the print button --
+    # full scene, no conclusion words
+    Fail 'report-mode' ("report-mode-not-confirmed via=modebar-scan word={0} click={1} selected='{2}' readback={3} legacy={4} target_selected={5} target_pat={6} same={7} container={8} anc={9} crect={10} coff={11} read_err={12} print_btn={13} tfind={14} hits='{15}' modebar2='{16}' esc={17} escskip={18} retry={19} act={20} name='{21}'" -f $hitWord, $clickVia, (Esc $selName), $readback, $legacy, $targetSel, $targetPat, $sameRid, $containerVia, $ancState, $crect, $coff, $readErr, $printBtn, $tfind, (($hits -join ' ; ')), $freshScene, $escSent, $escSkip, $retryN, $retryAct, $retryName)
 }
 Emit 'report-mode' 'ok' ("via=modebar-scan word={0} click={1} selected='{2}' same={3} print_btn=1 legacy={4} tfind={5} rows='{6}' row='{7}'" -f $hitWord, $clickVia, (Esc $selName), $sameRid, $legacy, $tfind, $rowsScene, $rowGeo)
 

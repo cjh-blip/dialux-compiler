@@ -303,6 +303,39 @@ def test_report_ps1_fourth_way_scan_gate():
             assert word not in fl.lower(), f"失败码预设了回切结论：{word}"
 
 
+def test_report_ps1_defect7_rescue_keeps_gate():
+    """缺陷 7（报表模式切不中）的补救路径（2026-10-29 Mac 审阅三条）。
+
+    过闸判据不动（仍 print_btn==1），只补失败后的补救：① 先抢主窗口焦点再发
+    ESC（焦点在对话框上时 ESC 关的是对话框，复位会变成空动作）② 每轮重读
+    modebar 再判断 ③ 按名字重试、3 轮上限、用尽如实失败。补救段不许出现坐标点击。
+    """
+    t = _src(REPORT_PS1)
+    blk = t[t.index("# ---- DEFECT 7 RESCUE"):t.index("Emit 'report-mode' 'ok'")]
+    # ① 先焦点、后 ESC（顺序即语义）
+    assert "function Focus-Main(" in t, "抢焦点的辅助函数在"
+    assert "GetForegroundWindow().ToInt64() -eq $h.ToInt64()" in t, "抢完焦点要回读确认（SetForegroundWindow 会静默失败）"
+    assert "keybd_event(0x1B" in blk, "ESC 走真按键"
+    assert blk.index("Focus-Main $hMain") < blk.index("keybd_event(0x1B"), \
+        "必须先切回主窗口再发 ESC（否则关的是对话框）"
+    assert "focus-not-main" in blk and "escskip=" in blk, "焦点抢不回来要留痕且不发 ESC"
+    # ② 每轮重读（判决前还有最后一读）
+    assert "'ModeSelectionTabControl'" in blk and "'ButtonPrintDocument'" in blk, \
+        "重读容器与打印按钮"
+    assert blk.index("$peF = ById 'ButtonPrintDocument'") > blk.index("while ($retryN"), \
+        "判决前的最后一读必须在补救轮之后"
+    assert "modebar2=" in blk, "重读结果进失败现场"
+    # ③ 按名字重试：小额上限、ResultMode 排除
+    assert "$ModeRetryCap = 3" in t, "重试上限 3 轮"
+    assert "ResultMode') { continue }" in blk, "按名字重试必须排除 ResultMode（选它=计算页）"
+    assert "retry={19}" in blk and "act={20}" in blk, "轮次与动作进现场"
+    # 负断言：补救段不许坐标硬点（按代码行查，注释里提到这些名字不算）
+    code = "\n".join(ln.split("#")[0] for ln in blk.splitlines())
+    assert "SetCursorPos" not in code, "补救段不许使用屏幕坐标"
+    assert "mouse_event" not in code, "补救段不许合成鼠标点击"
+    assert "$printBtn -ne 1" in t, "过闸唯一判据没被换掉"
+
+
 def test_report_ps1_printer_step_win32_channel():
     r"""第十批（第九枪 printer 死因，两采闭环）：打印对话框 UIA 树 30 Pane、
     打印机列表 FolderView 零子项 → 旧 `$txt1 -match 打印机名` 结构上必不命中、
@@ -492,7 +525,12 @@ def test_report_ps1_message_first_foreground_backup_only():
     assert "SetForegroundWindow" not in gate, "gate 块不得依赖前台"
     # 开头组合保留（共享代码不删——时间线论证见记账）
     assert "AttachThreadInput" in t, "开头前台组合保留，不波及 mode/print"
-    assert t.count("SetForegroundWindow") == 3, "声明1＋开头1＋备路1，主路已移除"
+    assert t.count("SetForegroundWindow") == 4, "声明1＋开头1＋备路1＋缺陷7补救1"
+    # 缺陷 7 补救（2026-10-29 Mac）：ESC 前必须先把焦点切回主窗口，全脚本因此
+    # 多出第 4 处前台调用。它只活在 report-mode 的失败补救段（Focus-Main，发
+    # ESC 之前），不进 printer 主路——上面 gate 块零前台的断言仍然锁死。
+    fm = t[t.index("function Focus-Main("):]
+    assert "SetForegroundWindow($h)" in fm.split("function ")[1], "第 4 处在 Focus-Main 里"
 
 
 def test_report_ps1_no_regression_of_batch_10_11_primitives():
