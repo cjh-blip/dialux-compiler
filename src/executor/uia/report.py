@@ -46,6 +46,20 @@ _REPORT_STEPS = {
 
 DEFAULT_REPORT_DIR = "build/reports"
 
+# 缺陷 7（报表模式切不中）的补救路径 —— 2026-10-29 Mac 审阅定案。实现全在
+# report.ps1（那边只能写 ASCII 注释），判据一个字没动：print_btn==1 仍是唯一
+# 过闸条件，补救只跑在失败路径上。
+#   ① 失败前先把焦点切回主窗口，再发 ESC 复位。顺序是硬要求：焦点若还在某个
+#      对话框上，ESC 关掉的是那个对话框而不是当前工具，复位就变成带副作用的
+#      空动作。焦点抢不回来（模态框仍在前台）时只记 escskip=focus-not-main、
+#      不发 ESC，不隔着模态框点东西。
+#   ② 每轮重读 modebar（容器 / TabItem 集合 / 选中页 / 打印按钮）再判断，不拿
+#      点击前读到的旧状态当依据；最终判决用的是判决前最后一次 ById 的读数。
+#   ③ 按名字重试：只在 element Name / AutomationId 里找带「报表」词的元素，
+#      3 轮为上限，动作用 Invoke / SelectionItem.Select，绝不按屏幕坐标点。
+#      ResultMode 明确排除（选它=切到计算页，第八批已经吃过三枪）。用尽即如实
+#      失败，失败码里带 modebar2= / esc= / escskip= / retry= / act= / name= 现场。
+
 # Thirteenth batch (twelfth shot: all three inner timeouts silent 4/4 -- the
 # watcher inside ps1 could not testify why it never fired). External observer's
 # judgment line: STAGE breadcrumb lines are appended by the ps1 MAIN thread at
