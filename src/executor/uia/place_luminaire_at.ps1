@@ -1,0 +1,274 @@
+# ASCII ONLY. Place luminaires at explicit coordinates through DIALux UIA.
+#
+# Proven recipe (2026-11-25, DIALux evo 14.1):
+#   construction mode -> luminaire tool -> open "used in project" catalog ->
+#   select item -> CLOSE catalog -> aid_DrawPoint -> click canvas ->
+#   answer "results invalid" -> write PositionVectorControl_X/Y/Z +
+#   RotationVectorControl_Z -> Save.
+#
+# Input: -PlanPath points to a JSON file:
+#   {"placements":[{"x":1.0,"y":2.0,"z":4.0,"rot_z":0.0,"prototype":"NPTLED351"}, ...]}
+# "prototype" is matched case-insensitively as a substring of the catalog item
+# name. Placements must be grouped by prototype (the script re-selects whenever
+# the prototype changes); Python side sorts them.
+param(
+    [Parameter(Mandatory = $true)][string]$PlanPath,
+    [string]$ProcessName = 'DIALux_x64',
+    [int]$TimeoutMs = 8000,
+    [switch]$Save
+)
+
+$ErrorActionPreference = 'Continue'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+
+if (-not ([System.Management.Automation.PSTypeName]'PL.U').Type) {
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+namespace PL {
+  public class U {
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, UIntPtr e);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(int a, int b, bool f);
+    [DllImport("kernel32.dll")] public static extern int GetCurrentThreadId();
+    [DllImport("user32.dll")] public static extern int GetWindowThreadProcessId(IntPtr h, ref int pid);
+  }
+}
+"@
+}
+
+function Emit([string]$name, [string]$status, [string]$detail = '') {
+    Write-Output ("STEP {0} {1} {2}" -f $name, $status, $detail)
+}
+function Fail([string]$name, [string]$detail) {
+    Emit $name 'fail' $detail
+    exit 1
+}
+
+$proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
+        Where-Object { $_.MainWindowHandle -ne 0 } |
+        Sort-Object StartTime -Descending | Select-Object -First 1
+if ($proc -eq $null) { Fail 'init' 'no-window-process' }
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$pc = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $proc.Id)
+$main = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $pc)
+if ($main -eq $null) { Fail 'init' 'main-window-not-found' }
+
+$hMain = [IntPtr]$proc.MainWindowHandle
+$hFg = [PL.U]::GetForegroundWindow()
+$tidFg = 0
+if ($hFg -ne [IntPtr]::Zero) { [void][PL.U]::GetWindowThreadProcessId($hFg, [ref]$tidFg) }
+$tidMe = [PL.U]::GetCurrentThreadId()
+$attached = $false
+if ($tidFg -ne 0 -and $tidFg -ne $tidMe) { $attached = [PL.U]::AttachThreadInput($tidMe, $tidFg, $true) }
+[void][PL.U]::SetForegroundWindow($hMain)
+if ($attached) { [void][PL.U]::AttachThreadInput($tidMe, $tidFg, $false) }
+Start-Sleep -Milliseconds 500
+
+function ById([string]$id, [int]$ms = 0) {
+    if ($ms -le 0) { $ms = $TimeoutMs }
+    $cond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id)
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    while ($sw.ElapsedMilliseconds -lt $ms) {
+        $el = $main.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cond)
+        if ($el -ne $null) { return $el }
+        Start-Sleep -Milliseconds 100
+    }
+    return $null
+}
+function SetValText($el, [string]$v) {
+    if ($el -eq $null) { return $false }
+    try {
+        $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($v)
+        return $true
+    } catch { return $false }
+}
+function ReadVal($el) {
+    if ($el -eq $null) { return '' }
+    try { return $el.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }
+    catch { return '' }
+}
+function AnswerDialogs() {
+    $hits = 0
+    for ($k = 0; $k -lt 3; $k++) {
+        $info = ById 'InformationBox' 600
+        if ($info -eq $null) { break }
+        $yes = ById 'Yes' 800
+        if ($yes -ne $null) {
+            try { $yes.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); $hits++ } catch { }
+        }
+        Start-Sleep -Milliseconds 900
+    }
+    return $hits
+}
+
+# ---------------- read the plan ----------------
+if (-not (Test-Path -LiteralPath $PlanPath)) { Fail 'plan' 'plan-file-missing' }
+$planText = Get-Content -LiteralPath $PlanPath -Raw -Encoding UTF8
+try { $plan = $planText | ConvertFrom-Json } catch { Fail 'plan' 'plan-json-invalid' }
+$placements = @($plan.placements)
+if ($placements.Count -eq 0) { Fail 'plan' 'no-placements' }
+Emit 'plan' 'ok' ("count=" + $placements.Count)
+
+# ---------------- enter the luminaire tool ----------------
+$cm = ById 'MenuGotoConstructionMode' 4000
+if ($cm -eq $null) { Fail 'nav' 'construction-menu-missing' }
+try { $cm.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse() } catch { }
+$cm.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
+Start-Sleep -Milliseconds 700
+$lumTool = ById 'MenuGotoShowLuminaireArrangementTool' 3000
+if ($lumTool -eq $null) { Fail 'nav' 'luminaire-menu-item-missing' }
+$lumTool.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+Start-Sleep -Milliseconds 1800
+if ((ById 'aid_DrawPoint' 4000) -eq $null) { Fail 'nav' 'luminaire-tool-not-active' }
+Emit 'nav' 'ok'
+
+$render = ById '_renderHost' 4000
+if ($render -eq $null) { Fail 'canvas' 'render-host-missing' }
+$rect = $render.Current.BoundingRectangle
+
+# ---------------- catalog helpers ----------------
+function OpenCatalog() {
+    $btn = ById 'LuminaireCatalogButton' 3000
+    if ($btn -eq $null) { return $null }
+    $tp = $btn.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    if ($tp.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+        $tp.Toggle(); Start-Sleep -Milliseconds 1200
+    }
+    return $btn
+}
+function CloseCatalog($btn) {
+    if ($btn -eq $null) { return }
+    try {
+        $tp = $btn.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        if ($tp.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) {
+            $tp.Toggle(); Start-Sleep -Milliseconds 1000
+        }
+    } catch { }
+}
+function SelectPrototype([string]$want) {
+    $btn = OpenCatalog
+    if ($btn -eq $null) { Emit 'catalog' 'fail' 'button-missing'; return $false }
+    $lst = ById 'CatalogListBox' 3500
+    if ($lst -eq $null) { CloseCatalog $btn; Emit 'catalog' 'fail' 'list-missing'; return $false }
+    $cond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::ListItem)
+    $items = $lst.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
+    $found = $null
+    $names = @()
+    foreach ($it in $items) {
+        $nm = $it.Current.Name
+        $names += $nm
+        if ([string]::IsNullOrWhiteSpace($want)) { continue }
+        if ($nm -like ("*" + $want + "*")) { $found = $it; break }
+    }
+    if ($found -eq $null -and [string]::IsNullOrWhiteSpace($want) -and $items.Count -gt 0) {
+        $found = $items.Item(0)
+    }
+    if ($found -eq $null) {
+        CloseCatalog $btn
+        Emit 'catalog' 'fail' ('prototype-not-found:' + $want + ' have=' + ($names -join ' | '))
+        return $false
+    }
+    try {
+        $found.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+        Start-Sleep -Milliseconds 1100
+    } catch { }
+    $okSel = $false
+    try { $okSel = $found.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected } catch { }
+    CloseCatalog $btn
+    Emit 'catalog' 'selected' ('want=' + $want + ' got=' + $found.Current.Name + ' isSelected=' + $okSel)
+    return $okSel
+}
+
+# ---------------- place ----------------
+$currentProto = $null
+
+for ($i = 0; $i -lt $placements.Count; $i++) {
+    $p = $placements[$i]
+    $tag = 'p' + ($i + 1)
+    $want = [string]$p.prototype
+    if ($i -eq 0 -or $want -ne $currentProto) {
+        $sel = SelectPrototype $want
+        if (-not $sel) {
+            Emit $tag 'fail' ('prototype-select-failed:' + $want)
+            continue
+        }
+        $currentProto = $want
+    }
+
+    $dp = ById 'aid_DrawPoint' 3000
+    if ($dp -eq $null) { Emit $tag 'fail' 'drawpoint-missing'; continue }
+    try { $dp.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { }
+    Start-Sleep -Milliseconds 600
+
+    # deterministic click spot inside the canvas, cycling to avoid stacking
+    $f = (($i % 9) / 10.0)
+    $px = [int]($rect.X + ($rect.Width * (0.25 + $f * 0.30)))
+    $py = [int]($rect.Y + ($rect.Height * (0.35 + $f * 0.20)))
+    [void][PL.U]::SetCursorPos($px, $py)
+    Start-Sleep -Milliseconds 130
+    [PL.U]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+    [PL.U]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+    Start-Sleep -Milliseconds 1400
+    [void](AnswerDialogs)
+
+    $xEl = ById 'PositionVectorControl_X' 2500
+    if ($xEl -eq $null) { Emit $tag 'fail' 'position-controls-missing'; continue }
+    $yEl = ById 'PositionVectorControl_Y' 1500
+    $zEl = ById 'PositionVectorControl_Z' 1500
+
+    $okX = SetValText $xEl ([string]$p.x)
+    $okY = SetValText $yEl ([string]$p.y)
+    $okZ = SetValText $zEl ([string]$p.z)
+    Start-Sleep -Milliseconds 350
+
+    $rotZ = 0.0
+    if ($p.PSObject.Properties.Name -contains 'rot_z') { $rotZ = [double]$p.rot_z }
+    if ($rotZ -ne 0.0) {
+        $rEl = ById 'RotationVectorControl_Z' 1500
+        if ($rEl -ne $null) { [void](SetValText $rEl ([string]$rotZ)) }
+    }
+
+    $nameEl = ById 'ArrangementObjectName' 1200
+    $gotName = ReadVal $nameEl
+    $rx = ReadVal $xEl; $ry = ReadVal $yEl; $rz = ReadVal $zEl
+
+    if ($okX -and $okY -and $okZ) {
+        Emit $tag 'ok' ("want=" + $p.x + "," + $p.y + "," + $p.z +
+                        " got=" + $rx + "," + $ry + "," + $rz + " name=" + $gotName)
+    } else {
+        Emit $tag 'fail' ("set-failed w=" + $okX + $okY + $okZ +
+                          " want=" + $p.x + "," + $p.y + "," + $p.z +
+                          " got=" + $rx + "," + $ry + "," + $rz)
+    }
+}
+
+# ---------------- save ----------------
+if ($Save) {
+    Start-Sleep -Milliseconds 900
+    # NOTE: do NOT name this $save. PowerShell variable names are case-insensitive,
+    # so $save would collide with the [switch]$Save parameter above and assigning an
+    # AutomationElement to a SwitchParameter throws at invoke time (found on the
+    # first real run, 2026-11-25).
+    $saveBtn = ById 'Save' 3500
+    if ($saveBtn -eq $null) { Fail 'save' 'save-button-missing' }
+    try {
+        $saveBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+        Start-Sleep -Milliseconds 3200
+        [void](AnswerDialogs)
+        Emit 'save' 'ok' ''
+    } catch {
+        Emit 'save' 'fail' ('invoke-error:' + $_.Exception.Message)
+    }
+} else {
+    Emit 'save' 'skipped' 'no -Save switch'
+}
+
+Emit 'place-done' 'ok' ("count=" + $placements.Count)

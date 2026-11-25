@@ -130,6 +130,34 @@ def _ch_replace_luminaires(params: Dict[str, Any], emit: Any, cancel: Any) -> Tu
     return ok, data, "" if ok else _events_err(events)
 
 
+def _ch_place_luminaire_at(params: Dict[str, Any], emit: Any,
+                           cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
+    """按显式坐标逐盏落灯（不排队列、不靠自动排布）。"""
+    from src.executor.uia.place_at import place_luminaires_at, place_at_succeeded
+
+    placements = params.get("placements")
+    if not isinstance(placements, list) or not placements:
+        raise ValueError(
+            "缺参数 placements（落灯清单，每条 {x,y,z[,rot_z,prototype]}，单位米/度）")
+    save = params.get("save")
+    events = place_luminaires_at(
+        placements,
+        save=True if save is None else bool(save),
+        cancel_check=cancel,
+        on_step=emit,
+    )
+    ok = place_at_succeeded(events)
+    units = [e for e in events if e.name[:1] == "p" and e.name[1:].isdigit()]
+    data = {
+        "steps": len(events),
+        "requested": len(placements),
+        "placed": sum(1 for e in units if e.ok),
+        "failed": sum(1 for e in units if not e.ok),
+        "save": True if save is None else bool(save),
+    }
+    return ok, data, "" if ok else _events_err(events)
+
+
 def _ch_place_furniture(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
     from src.executor.uia.furniture import place_furniture
 
@@ -194,6 +222,7 @@ def _ch_export_report(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[b
 ACTIONS: Dict[str, Channel] = {
     "import_stf": _ch_import_stf,
     "place_luminaires": _ch_place_luminaires,
+    "place_luminaire_at": _ch_place_luminaire_at,
     "replace_luminaires": _ch_replace_luminaires,
     "place_furniture": _ch_place_furniture,
     "ugr": _ch_ugr,

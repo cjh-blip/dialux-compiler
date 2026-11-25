@@ -18,6 +18,7 @@ UGR_PY = UIA / "ugr.py"
 REPORT_PS1 = UIA / "report.ps1"
 REPORT_PY = UIA / "report.py"
 SAVEAS_PROBE = UIA / "saveas_probe.ps1"
+PLACE_AT_PS1 = UIA / "place_luminaire_at.ps1"
 E2_PS1 = (DRIVER_PS1, LUMINAIRE_PS1, UGR_PS1, REPORT_PS1, SAVEAS_PROBE)
 
 
@@ -41,7 +42,7 @@ def test_all_e2_ps1_are_pure_ascii():
     luminaire.ps1 带 **150 字节历史中文注释**（266-267 行，非本批引入、
     且它在真机上跑通过），本批不许再涨——新注释一律英文。
     """
-    for p in (DRIVER_PS1, UGR_PS1, REPORT_PS1, SAVEAS_PROBE):
+    for p in (DRIVER_PS1, UGR_PS1, REPORT_PS1, SAVEAS_PROBE, PLACE_AT_PS1):
         bad = [(i, b) for i, b in enumerate(p.read_bytes()) if b >= 128]
         assert not bad, f"{p.name} 含 {len(bad)} 个非 ASCII 字节，首个在偏移 {bad[0][0]}"
     lum_bad = sum(1 for b in LUMINAIRE_PS1.read_bytes() if b >= 128)

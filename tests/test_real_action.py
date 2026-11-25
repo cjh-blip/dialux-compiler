@@ -27,12 +27,13 @@ def _parse_out(capsys) -> list[dict]:
     return [json.loads(ln) for ln in lines]
 
 
-def test_list_has_six_actions(capsys) -> None:
+def test_list_has_seven_actions(capsys) -> None:
     ra = _load()
     assert ra.main(["--list"]) == 0
     (payload,) = _parse_out(capsys)
     assert payload["actions"] == ["export_report", "import_stf", "place_furniture",
-                                  "place_luminaires", "replace_luminaires", "ugr"]
+                                  "place_luminaire_at", "place_luminaires",
+                                  "replace_luminaires", "ugr"]
 
 
 def test_ok_channel_streams_steps_then_receipt(capsys) -> None:
@@ -101,15 +102,16 @@ def test_replace_requires_source_prototype_for_all_scope() -> None:
         replace_luminaires("missing.ies", source_prototype="OLD", scope="everything")
 
 
-def test_all_six_channels_accept_on_step() -> None:
+def test_all_channels_accept_on_step() -> None:
     """通道 on_step 钉子（driver 原生就有）：签名缺了就红。"""
     from src.executor.uia.driver import run_import
     from src.executor.uia.furniture import place_furniture
     from src.executor.uia.luminaire import place_luminaires, replace_luminaires
+    from src.executor.uia.place_at import place_luminaires_at
     from src.executor.uia.report import export_report
     from src.executor.uia.ugr import measure_ugr
 
-    for fn in (run_import, place_luminaires, replace_luminaires, place_furniture,
-               measure_ugr, export_report):
+    for fn in (run_import, place_luminaires, place_luminaires_at, replace_luminaires,
+               place_furniture, measure_ugr, export_report):
         assert "on_step" in inspect.signature(fn).parameters, fn.__name__
         assert "cancel_check" in inspect.signature(fn).parameters, fn.__name__
