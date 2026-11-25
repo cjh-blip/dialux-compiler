@@ -146,5 +146,118 @@ def place_luminaires(
 
 
 def _last_ok(events: List[StepEvent]) -> bool:
-    """是否跑到 lum-done 且全 ok。"""
-    return bool(events) and all(e.ok for e in events) and events[-1].name == "lum-done"
+    """是否跑到完成步且全 ok。"""
+    return (bool(events) and all(e.ok for e in events)
+            and events[-1].name in ("lum-done", "rep-done"))
+
+
+_REPLACE_STEPS = {
+    "lum-import": "导入新灯具型号",
+    "lum-tool": "切换灯具工具",
+    "rep-source": "选定要替换的灯具类型",
+    "rep-target": "选定新灯具",
+    "rep-apply": "套用替换",
+    "rep-save": "保存工程",
+    "rep-done": "完成",
+}
+
+
+def replace_luminaires(
+    ies_path: str | Path,
+    *,
+    source_prototype: str = "",
+    prototype_name: str = "",
+    scope: str = "all",
+    process_name: str = "DIALux_x64",
+    timeout_s: int = 180,
+    cancel_check: Optional[callable] = None,
+    on_step: Optional[callable] = None,
+) -> List[StepEvent]:
+    """把当前工程里已有灯具的配光替换成新 IES，保留坐标/朝向/数量。
+
+    scope="all"：替换当前类型的所有灯具，必须给 source_prototype（旧型号名）。
+    scope="selected"：替换当前已选中的灯具，调用方须先在 DIALux 里选中。
+
+    这不是“新建灯具”通道：不调用 ArrangementFromSpace，只走 UIA 的
+    StartChangePrototype* → ExecutePrototypeChange；几何对象不动。
+    """
+    if scope not in ("all", "selected"):
+        raise ValueError(f"scope 只能是 all/selected（收到 {scope!r}）")
+    if scope == "all" and not str(source_prototype or "").strip():
+        raise ValueError("scope=all 时必须给 source_prototype（要替换的旧型号名）")
+    if not LUMINAIRE_PS1.exists():
+        raise FileNotFoundError(f"布灯驱动脚本缺失：{LUMINAIRE_PS1}")
+    ies = Path(ies_path)
+    if not ies.exists():
+        raise FileNotFoundError(f"灯具文件不存在：{ies}")
+
+    try:
+        from .driver import auto_answer_save_prompt
+        auto_answer_save_prompt(process_name)
+    except Exception:  # pragma: no cover
+        logger.debug("保存弹窗预检跳过")
+
+    cmd = [
+        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", str(LUMINAIRE_PS1),
+        "-IesPath", str(ies.resolve()),
+        "-ProcessName", process_name,
+        "-Mode", "replace",
+        "-Scope", scope,
+    ]
+    if prototype_name:
+        cmd += ["-PrototypeName", prototype_name]
+    if source_prototype:
+        cmd += ["-SourcePrototype", source_prototype]
+
+    logger.info("替换配光：%s（scope=%s source=%s）", ies.name, scope, source_prototype)
+    events: List[StepEvent] = []
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", bufsize=1,
+        )
+    except OSError as exc:
+        raise RuntimeError(f"起不了 PowerShell：{exc}") from exc
+
+    assert proc.stdout is not None
+    cancelled = False
+    for line in proc.stdout:
+        if cancel_check is not None and cancel_check():
+            proc.kill()
+            cancelled = True
+            logger.warning("收到停止请求，替换配光中止（DIALux 内是半成品）")
+            break
+        parsed = _parse(line)
+        if parsed is None:
+            if line.strip():
+                logger.debug("替换配光输出（非 STEP）：%s", line.rstrip())
+            continue
+        name, ok, detail = parsed
+        ev = StepEvent(
+            name=name,
+            title=_REPLACE_STEPS.get(name, name),
+            ok=ok,
+            detail=detail,
+            progress=min(100.0, len(events) / len(_REPLACE_STEPS) * 100.0),
+        )
+        events.append(ev)
+        logger.info("[%5.1f%%] %s %s%s", ev.progress, ev.title,
+                    "OK" if ok else "失败", f"（{detail}）" if detail else "")
+        if on_step is not None:
+            on_step(ev)
+        if not ok:
+            break
+    try:
+        proc.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        logger.error("替换配光驱动超时 %ds，已杀掉", timeout_s)
+    stderr = (proc.stderr.read() if proc.stderr else "") or ""
+    if stderr.strip():
+        logger.warning("替换配光 stderr：%s", stderr.strip()[:300])
+    if cancelled:
+        events.append(StepEvent("cancelled", "已停止", False,
+                                "停在替换配光中途，DIALux 里是半成品",
+                                events[-1].progress if events else 0.0))
+    return events

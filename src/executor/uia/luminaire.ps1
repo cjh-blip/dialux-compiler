@@ -20,6 +20,9 @@ param(
     [string]$ProcessName = 'DIALux_x64',
     [int]$CountX = 0,
     [int]$CountY = 0,
+    [ValidateSet('place','replace')][string]$Mode = 'place',
+    [ValidateSet('all','selected')][string]$Scope = 'all',
+    [string]$SourcePrototype = '',
     # Was 12000: too narrow for the list-select fallback when the dialog has to
     # repaint in the shared recent folder (E2 measured two early misses).
     [int]$TimeoutMs = 30000
@@ -305,6 +308,91 @@ if ($probe -eq $null) {
 }
 if ((ById 'aid_ArrangementFromSpace' 2000) -eq $null) { Emit 'lum-tool' 'fail' 'tool-not-active'; exit 1 }
 Emit 'lum-tool' 'ok'
+
+# ---------------------------------------------------------------- 2b) replace prototype
+# 2026-11-25: DIALux's "replace" entry is a real UIA button, not a menu-only
+# feature. Probe on a copy of 208_rebuilt_trial.evo found:
+#   aid_StartChangePrototypeSelected / aid_StartChangePrototypeAll (InvokePattern)
+#   -> ToolPartChangePrototypes + ExecutePrototypeChange (InvokePattern)
+# Replace mode keeps geometry: it only swaps the product prototype; coordinates
+# and placement objects stay put.  The source type must be selected in the
+# catalog before starting, otherwise DIALux has no type to replace.
+if ($Mode -eq 'replace') {
+  if ($Scope -eq 'all' -and [string]::IsNullOrWhiteSpace($SourcePrototype)) {
+    Emit 'rep-source' 'fail' 'source-prototype-missing'; exit 1
+  }
+
+  $cat = ById 'LuminaireCatalogButton' 3000
+  if ($cat -eq $null) { Emit 'rep-source' 'fail' 'catalog-btn-missing'; exit 1 }
+  try {
+    $tg = $cat.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+    if ($tg.Current.ToggleState -ne 'On') { $tg.Toggle() }
+  } catch { }
+  Start-Sleep -Milliseconds 2000
+  $lb = ById 'CatalogListBox' 4000
+  if ($lb -eq $null) { Emit 'rep-source' 'fail' 'catalog-listbox-missing'; exit 1 }
+  $items = $lb.FindAll([System.Windows.Automation.TreeScope]::Descendants, $COND)
+
+  function Find-Prototype([string]$needle) {
+    if ([string]::IsNullOrWhiteSpace($needle)) { return $null }
+    $lbNow = ById 'CatalogListBox' 3000
+    if ($lbNow -eq $null) { return $null }
+    $itemsNow = $lbNow.FindAll([System.Windows.Automation.TreeScope]::Descendants, $COND)
+    $cands = @($needle)
+    if ($needle -match '^[^_]+_(.+)$') { $cands += $Matches[1] }
+    foreach ($cand in $cands) {
+      for ($i = 0; $i -lt $itemsNow.Count; $i++) {
+        $nm = ''
+        try { $nm = [string]$itemsNow.Item($i).Current.Name } catch { }
+        if ($nm -match [regex]::Escape($cand)) { return $itemsNow.Item($i) }
+      }
+    }
+    return $null
+  }
+
+  if ($Scope -eq 'all') {
+    $src = Find-Prototype $SourcePrototype
+    if ($src -eq $null) { Emit 'rep-source' 'fail' 'source-prototype-not-found'; exit 1 }
+    try { $src.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch { Emit 'rep-source' 'fail' 'source-select-failed'; exit 1 }
+    Start-Sleep -Milliseconds 1500
+    $start = ById 'aid_StartChangePrototypeAll' 3000
+    if ($start -eq $null) { Emit 'rep-source' 'fail' 'change-all-missing'; exit 1 }
+    if (-not $start.Current.IsEnabled) { Emit 'rep-source' 'fail' 'change-all-disabled'; exit 1 }
+    $start.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 1500
+    Emit 'rep-source' 'ok' ("source=" + $SourcePrototype)
+  } else {
+    $start = ById 'aid_StartChangePrototypeSelected' 3000
+    if ($start -eq $null) { Emit 'rep-source' 'fail' 'change-selected-missing'; exit 1 }
+    if (-not $start.Current.IsEnabled) { Emit 'rep-source' 'fail' 'change-selected-disabled-no-selection'; exit 1 }
+    $start.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    Start-Sleep -Milliseconds 1500
+    Emit 'rep-source' 'ok' 'selection preserved'
+  }
+
+  $targetName = $PrototypeName
+  if ([string]::IsNullOrWhiteSpace($targetName)) { $targetName = [IO.Path]::GetFileNameWithoutExtension($target) }
+  $dst = Find-Prototype $targetName
+  if ($dst -eq $null) { Emit 'rep-target' 'fail' 'target-prototype-not-found'; exit 1 }
+  try { $dst.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch { Emit 'rep-target' 'fail' 'target-select-failed'; exit 1 }
+  Start-Sleep -Milliseconds 1500
+  Emit 'rep-target' 'ok' ("target=" + $targetName)
+
+  $exec = ById 'ExecutePrototypeChange' 3000
+  if ($exec -eq $null) { Emit 'rep-apply' 'fail' 'apply-button-missing'; exit 1 }
+  if (-not $exec.Current.IsEnabled) { Emit 'rep-apply' 'fail' 'apply-disabled'; exit 1 }
+  $exec.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  Start-Sleep -Milliseconds 3000
+  Emit 'rep-apply' 'ok'
+
+  $save = ById 'Save' 3000
+  if ($save -eq $null) { Emit 'rep-save' 'fail' 'save-btn-missing'; exit 1 }
+  $save.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  Start-Sleep -Milliseconds 3000
+  Emit 'rep-save' 'ok'
+  Emit 'rep-done' 'ok'
+  exit 0
+}
 
 # ---------------------------------------------------------------- 3) select prototype
 $btn = ById 'LuminaireCatalogButton' 3000
