@@ -103,6 +103,27 @@ def _ch_place_luminaires(params: Dict[str, Any], emit: Any, cancel: Any) -> Tupl
     return ok, {"steps": len(events), "ies": str(ies)}, "" if ok else _events_err(events)
 
 
+def _ch_replace_luminaires(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
+    from src.executor.uia.luminaire import replace_luminaires
+
+    ies = params.get("ies")
+    if not ies:
+        raise ValueError("缺参数 ies（新灯具 IES/LDT/GLDF 文件路径）")
+    scope = str(params.get("scope") or "all")
+    events = replace_luminaires(
+        ies,
+        source_prototype=str(params.get("source_prototype") or ""),
+        prototype_name=str(params.get("prototype_name") or ""),
+        scope=scope,
+        cancel_check=cancel,
+        on_step=emit,
+    )
+    ok = _ev_ok(events)
+    data = {"steps": len(events), "ies": str(ies), "scope": scope,
+            "source_prototype": str(params.get("source_prototype") or "")}
+    return ok, data, "" if ok else _events_err(events)
+
+
 def _ch_place_furniture(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
     from src.executor.uia.furniture import place_furniture
 
@@ -167,6 +188,7 @@ def _ch_export_report(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[b
 ACTIONS: Dict[str, Channel] = {
     "import_stf": _ch_import_stf,
     "place_luminaires": _ch_place_luminaires,
+    "replace_luminaires": _ch_replace_luminaires,
     "place_furniture": _ch_place_furniture,
     "ugr": _ch_ugr,
     "export_report": _ch_export_report,
