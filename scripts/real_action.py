@@ -106,21 +106,27 @@ def _ch_place_luminaires(params: Dict[str, Any], emit: Any, cancel: Any) -> Tupl
 def _ch_replace_luminaires(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
     from src.executor.uia.luminaire import replace_luminaires
 
-    ies = params.get("ies")
-    if not ies:
-        raise ValueError("缺参数 ies（新灯具 IES/LDT/GLDF 文件路径）")
+    # ies 可空（2026-11-25）：空＝目标型号已在工程灯具目录里，只做类型替换、不导入。
+    # 这时必须给 prototype_name，否则「换成什么」无从得知（Python 侧会报人话）。
+    ies = params.get("ies") or None
+    prototype_name = str(params.get("prototype_name") or "")
+    if not ies and not prototype_name:
+        raise ValueError(
+            "缺参数 ies（新灯具 IES/LDT/GLDF 路径）；"
+            "或给 prototype_name 指定工程灯具目录里已有的目标型号")
     scope = str(params.get("scope") or "all")
     events = replace_luminaires(
         ies,
         source_prototype=str(params.get("source_prototype") or ""),
-        prototype_name=str(params.get("prototype_name") or ""),
+        prototype_name=prototype_name,
         scope=scope,
         cancel_check=cancel,
         on_step=emit,
     )
     ok = _ev_ok(events)
-    data = {"steps": len(events), "ies": str(ies), "scope": scope,
-            "source_prototype": str(params.get("source_prototype") or "")}
+    data = {"steps": len(events), "ies": (str(ies) if ies else ""), "scope": scope,
+            "source_prototype": str(params.get("source_prototype") or ""),
+            "prototype_name": prototype_name}
     return ok, data, "" if ok else _events_err(events)
 
 

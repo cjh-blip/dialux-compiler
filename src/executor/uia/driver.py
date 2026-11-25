@@ -16,6 +16,7 @@ PowerShell 5.1 会把 UTF-8 的 .ps1 按 GBK 解码，脚本里任何一个中�
 """
 from __future__ import annotations
 
+import locale
 import logging
 import re
 import subprocess
@@ -71,14 +72,46 @@ def _parse(line: str) -> Optional[tuple]:
     return parts[1], parts[2] == "ok", (parts[3] if len(parts) > 3 else "")
 
 
+def _decode_console(raw: bytes) -> str:
+    """解 tasklist 的输出。
+
+    不能直接用 ``text=True``：那会按进程默认编码解，中文 Windows 的 tasklist 输出是
+    GBK（cp936），而本进程若是 UTF-8 模式（PYTHONUTF8 / 3.15 默认），读到 0xd0 这类
+    首字节就抛 UnicodeDecodeError；异常发生在 subprocess 的读线程里，``stdout`` 直接
+    变成 **None**，调用方再 ``.splitlines()`` 就变成 ``AttributeError: 'NoneType'``
+    ——报错指向「没有 splitlines」，与真正的原因（编码）毫无关系。
+
+    2026-11-25 实测：真机链每一步都会先过 ``_pids_of``，所以这一个编码问题会把
+    整条 UIA 链路挡在门外，且错误信息完全指错方向。
+
+    顺序：locale 首选 → mbcs（Windows 本地 ANSI）→ gbk → utf-8，全部 ``errors='replace'``。
+    进程名和 pid 都是 ASCII，任何一条能解出 ASCII 就够本函数用了。
+    """
+    for enc in (locale.getpreferredencoding(False), "mbcs", "gbk", "utf-8"):
+        if not enc:
+            continue
+        try:
+            return raw.decode(enc)
+        except (UnicodeDecodeError, LookupError):
+            continue
+    return raw.decode("latin-1", errors="replace")
+
+
 def _pids_of(process_name: str) -> set:
     """按进程名取 pid 集合。用 tasklist 而不是 psutil——不加新依赖。"""
-    out = subprocess.run(
-        ["tasklist", "/FI", f"IMAGENAME eq {process_name}.exe", "/NH", "/FO", "CSV"],
-        capture_output=True, text=True,
-    ).stdout
+    try:
+        proc = subprocess.run(
+            ["tasklist", "/FI", f"IMAGENAME eq {process_name}.exe", "/NH", "/FO", "CSV"],
+            capture_output=True,
+        )
+    except OSError as exc:  # tasklist 不在 PATH 之类：当作「没有这个进程」
+        logger.warning("tasklist 起不来（%s），按无进程处理", exc)
+        return set()
+    raw = proc.stdout or b""
+    if not raw.strip():
+        return set()
     pids = set()
-    for line in out.splitlines():
+    for line in _decode_console(raw).splitlines():
         cols = [c.strip('" ') for c in line.split('","')]
         if len(cols) >= 2 and cols[1].isdigit():
             pids.add(int(cols[1]))

@@ -15,7 +15,9 @@
 ##
 ## ASCII ONLY (PS 5.1 reads UTF-8 .ps1 as GBK; CJK breaks parsing).
 param(
-    [Parameter(Mandatory = $true)][string]$IesPath,
+    # May be empty in replace mode: empty means the target product already
+    # exists in this project's luminaire catalog, so no import happens.
+    [string]$IesPath = '',
     [string]$PrototypeName = '',
     [string]$ProcessName = 'DIALux_x64',
     [int]$CountX = 0,
@@ -170,6 +172,15 @@ function Read-LumFieldUiA($hDlg, [string]$needle) {
   return ''
 }
 
+# 2026-11-25: IesPath is only needed when the NEW product must be imported first.
+# Replace also covers a common case: the target product already exists in this
+# project's luminaire catalog (two products swapped in one project, or imported
+# earlier). Then the file dialog is unnecessary, which also bypasses the
+# "non-member manufacturer" paywall. So IesPath may be empty in replace mode.
+$target = ''
+$skipImport = [string]::IsNullOrWhiteSpace($IesPath)
+if ($skipImport -and $Mode -ne 'replace') { Emit 'lum-import' 'fail' 'ies-missing'; exit 1 }
+if (-not $skipImport) {
 if (-not (Test-Path -LiteralPath $IesPath)) { Emit 'lum-import' 'fail' 'ies-missing'; exit 1 }
 $target = Split-Path -Leaf $IesPath
 
@@ -290,6 +301,7 @@ foreach ($h in [LU.U]::Tops()) {
 }
 if ($paywall) { Close-Popups; Emit 'lum-import' 'fail' 'paywall'; exit 1 }
 Emit 'lum-import' 'ok'
+}   # end of: the "import a new IES first" branch
 
 # ---------------------------------------------------------------- 2) switch tool
 Close-Popups
@@ -372,6 +384,13 @@ if ($Mode -eq 'replace') {
 
   $targetName = $PrototypeName
   if ([string]::IsNullOrWhiteSpace($targetName)) { $targetName = [IO.Path]::GetFileNameWithoutExtension($target) }
+  if ([string]::IsNullOrWhiteSpace($targetName)) {
+    # Without an imported IES the file name cannot imply a product name, so
+    # PrototypeName is mandatory. Otherwise Find-Prototype always misses and
+    # the error reads "target-prototype-not-found", hiding the real cause
+    # (the caller supplied neither an IES nor a target product name).
+    Emit 'rep-target' 'fail' 'target-prototype-name-required-when-ies-empty'; exit 1
+  }
   $dst = Find-Prototype $targetName
   if ($dst -eq $null) { Emit 'rep-target' 'fail' 'target-prototype-not-found'; exit 1 }
   try { $dst.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch { Emit 'rep-target' 'fail' 'target-select-failed'; exit 1 }
@@ -385,9 +404,23 @@ if ($Mode -eq 'replace') {
   Start-Sleep -Milliseconds 3000
   Emit 'rep-apply' 'ok'
 
+  # 2026-11-25 measured on the real machine: after ExecutePrototypeChange DIALux
+  # shows a confirmation notice ("N components replaced"). While it is up, the
+  # Save button's Invoke throws "unrecognized error": rep-save crashes, the
+  # project is NOT written back (byte count and mtime unchanged) -- the worst
+  # kind of failure, because the steps look green while the disk did not move.
+  # So dismiss it before saving. Close-Popups only touches non-main windows of
+  # this process: #32770 gets id=2, others try ButtonClose then WM_CLOSE.
+  Close-Popups
+
   $save = ById 'Save' 3000
   if ($save -eq $null) { Emit 'rep-save' 'fail' 'save-btn-missing'; exit 1 }
-  $save.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  try {
+    $save.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+  } catch {
+    Emit 'rep-save' 'fail' ('save-invoke-failed: ' + $_.Exception.Message.Substring(0, [Math]::Min(120, $_.Exception.Message.Length)))
+    exit 1
+  }
   Start-Sleep -Milliseconds 3000
   Emit 'rep-save' 'ok'
   Emit 'rep-done' 'ok'

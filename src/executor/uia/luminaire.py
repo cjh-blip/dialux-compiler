@@ -163,7 +163,7 @@ _REPLACE_STEPS = {
 
 
 def replace_luminaires(
-    ies_path: str | Path,
+    ies_path: Optional[str | Path] = None,
     *,
     source_prototype: str = "",
     prototype_name: str = "",
@@ -178,7 +178,11 @@ def replace_luminaires(
     scope="all"：替换当前类型的所有灯具，必须给 source_prototype（旧型号名）。
     scope="selected"：替换当前已选中的灯具，调用方须先在 DIALux 里选中。
 
-    这不是“新建灯具”通道：不调用 ArrangementFromSpace，只走 UIA 的
+    ``ies_path`` 可空（2026-11-25 起）：空表示**不导入新型号**，直接把源类型换成
+    工程灯具目录里已有的另一个型号（由 ``prototype_name`` 指定）。同一工程里两种灯
+    互替、或型号先前已导入过，都走这条；它还绕开了「非会员厂商」付费墙。
+
+    这不是"新建灯具"通道：不调用 ArrangementFromSpace，只走 UIA 的
     StartChangePrototype* → ExecutePrototypeChange；几何对象不动。
     """
     if scope not in ("all", "selected"):
@@ -187,9 +191,17 @@ def replace_luminaires(
         raise ValueError("scope=all 时必须给 source_prototype（要替换的旧型号名）")
     if not LUMINAIRE_PS1.exists():
         raise FileNotFoundError(f"布灯驱动脚本缺失：{LUMINAIRE_PS1}")
-    ies = Path(ies_path)
-    if not ies.exists():
-        raise FileNotFoundError(f"灯具文件不存在：{ies}")
+    ies: Optional[Path] = None
+    if ies_path is not None and str(ies_path).strip():
+        ies = Path(ies_path)
+        if not ies.exists():
+            raise FileNotFoundError(f"灯具文件不存在：{ies}")
+    else:
+        # 不导入也必须知道换成哪一个：没有型号名就等于没说换成什么。
+        if not str(prototype_name or "").strip():
+            raise ValueError(
+                "replace_luminaires 未给 ies_path 时必须给 prototype_name"
+                "（工程灯具目录里的目标型号名）")
 
     try:
         from .driver import auto_answer_save_prompt
@@ -200,7 +212,7 @@ def replace_luminaires(
     cmd = [
         "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", str(LUMINAIRE_PS1),
-        "-IesPath", str(ies.resolve()),
+        "-IesPath", (str(ies.resolve()) if ies is not None else ""),
         "-ProcessName", process_name,
         "-Mode", "replace",
         "-Scope", scope,
@@ -210,7 +222,9 @@ def replace_luminaires(
     if source_prototype:
         cmd += ["-SourcePrototype", source_prototype]
 
-    logger.info("替换配光：%s（scope=%s source=%s）", ies.name, scope, source_prototype)
+    logger.info("替换配光：%s（scope=%s source=%s target=%s）",
+                ies.name if ies is not None else "(目录内已有型号)",
+                scope, source_prototype, prototype_name or "(按 IES 文件名)")
     events: List[StepEvent] = []
     try:
         proc = subprocess.Popen(
