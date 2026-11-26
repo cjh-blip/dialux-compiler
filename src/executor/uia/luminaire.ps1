@@ -20,6 +20,10 @@ param(
     [string]$IesPath = '',
     [string]$PrototypeName = '',
     [string]$ProcessName = 'DIALux_x64',
+    # 0 = pick by name (old behaviour); >0 = operate on exactly this process.
+    # Needed because a WMI-launched evo exposes a 76x35 helper as "main window",
+    # so name-based lookup plus MainWindowHandle points at the wrong element.
+    [int]$TargetPid = 0,
     [int]$CountX = 0,
     [int]$CountY = 0,
     [ValidateSet('place','replace','import')][string]$Mode = 'place',
@@ -67,12 +71,36 @@ function Emit([string]$name, [string]$status, [string]$detail = '') {
     Write-Output ("STEP {0} {1} {2}" -f $name, $status, $detail)
 }
 
-$proc = Get-Process -Name $ProcessName | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+if ($TargetPid -gt 0) {
+  $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
+} else {
+  $proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
+          Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+}
 if ($proc -eq $null) { Emit 'lum-import' 'fail' 'no-dialux-process'; exit 1 }
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $pc = New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $proc.Id)
-$main = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $pc)
+# Largest top-level element = the real frame. FindFirst would return whichever
+# helper window the OS happens to list first (the WMI case).
+$main = $null
+$mainArea = 0
+$kids = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $pc)
+for ($ki = 0; $ki -lt $kids.Count; $ki++) {
+  $ke = $kids.Item($ki)
+  try {
+    $kr = $ke.Current.BoundingRectangle
+    $ka = [double]$kr.Width * [double]$kr.Height
+    if ($ka -gt $mainArea) { $mainArea = $ka; $main = $ke }
+  } catch { }
+}
+$hMain = [IntPtr]::Zero
+if ($main -ne $null) { try { $hMain = [IntPtr]$main.Current.NativeWindowHandle } catch { } }
+# What counts as "the main window" for popup filtering. Under WMI launch the OS
+# reports a 76x35 helper as MainWindowHandle, and treating the real frame as a
+# popup makes Close-Popups close DIALux itself. Prefer the measured frame.
+$hFrame = $hMain
+if ($hFrame -eq [IntPtr]::Zero) { $hFrame = [IntPtr]$proc.MainWindowHandle }
 $COND = [System.Windows.Automation.Condition]::TrueCondition
 
 function ById([string]$id, [int]$ms = 5000) {
@@ -90,7 +118,7 @@ function Close-Popups {
   foreach ($h in [LU.U]::Tops()) {
     if (-not [LU.U]::IsWindowVisible($h)) { continue }
     $dpid = 0; [void][LU.U]::GetWindowThreadProcessId($h, [ref]$dpid)
-    if ($dpid -ne $proc.Id -or $h -eq [IntPtr]$proc.MainWindowHandle) { continue }
+    if ($dpid -ne $proc.Id -or $h -eq $hFrame) { continue }
     $cls = [LU.U]::Cls($h)
     if ($cls -eq '#32770') {
       $c2 = [LU.U]::GetDlgItem($h, 2)
@@ -291,7 +319,7 @@ $paywall = $false
 foreach ($h in [LU.U]::Tops()) {
   if (-not [LU.U]::IsWindowVisible($h)) { continue }
   $dpid = 0; [void][LU.U]::GetWindowThreadProcessId($h, [ref]$dpid)
-  if ($dpid -ne $proc.Id -or $h -eq [IntPtr]$proc.MainWindowHandle) { continue }
+  if ($dpid -ne $proc.Id -or $h -eq $hFrame) { continue }
   try {
     $w = [System.Windows.Automation.AutomationElement]::FromHandle($h)
     $c = New-Object System.Windows.Automation.PropertyCondition(
@@ -301,6 +329,85 @@ foreach ($h in [LU.U]::Tops()) {
 }
 if ($paywall) { Close-Popups; Emit 'lum-import' 'fail' 'paywall'; exit 1 }
 Emit 'lum-import' 'ok'
+
+# ---------------------------------------------------------------- 1a) finish wizard
+# 2026-11-26 measured (cjh spotted the still-open dialog): after Open, evo does
+# NOT import anything yet. It opens an in-window wizard, reachable in the main
+# window's UIA tree under the LuminaireArrangementTool tab, with:
+#   PreviousPage (disabled) / CancelPage / FinishPage
+#   PART_Input x5 (housing L/W/H and photometry L/W/H, metres)
+#   a "round housing" checkbox
+# Nothing reaches the catalog until FinishPage is invoked. The old code stopped
+# after the file dialog, so the wizard sat there waiting for a human while the
+# step reported ok -- and a later Save wrote an unchanged project (prototype
+# count 4->4, byte size identical). That was the real cause of the "new IES
+# never shows up" symptom, not a broken import channel.
+$fin = ById 'FinishPage' 20000
+if ($fin -eq $null) {
+  # No wizard at all: evo deduplicates imported products, so a product that is
+  # already in the catalog goes straight in without asking for its size. This is
+  # the normal path on the second run of the same IES, NOT a failure -- measured
+  # 2026-11-26: import "wizard-not-found" was followed by a successful placement
+  # named "NVC PROBE_IMPORT_002.IES". Whether the product is really usable is
+  # decided downstream, by selecting it in the catalog when placing.
+  Emit 'lum-import-finish' 'ok' 'wizard=none(already-in-catalog)'
+  $closed = $true
+  $wizMsg = ''
+} else {
+if (-not $fin.Current.IsEnabled) {
+  Emit 'lum-import-finish' 'fail' 'finish-disabled'
+  exit 1
+}
+try {
+  $fin.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+} catch {
+  Emit 'lum-import-finish' 'fail' ('invoke-error:' + $_.Exception.Message)
+  exit 1
+}
+# The panel is gone when FinishPage disappears from the tree or goes offscreen.
+# Poll instead of a fixed sleep: the wizard does a real parse of the photometry
+# file, and its duration depends on the file size.
+$swF = [Diagnostics.Stopwatch]::StartNew()
+$closed = $false
+while ($swF.ElapsedMilliseconds -lt 30000) {
+  $still = ById 'FinishPage' 250
+  if ($still -eq $null) { $closed = $true; break }
+  try { if ($still.Current.IsOffscreen) { $closed = $true; break } } catch { $closed = $true; break }
+  Start-Sleep -Milliseconds 300
+}
+Start-Sleep -Milliseconds 700
+
+# An import that evo rejects raises a modal message box. Report its text instead
+# of swallowing it: "wizard closed" alone does not mean "product usable".
+$wizMsg = ''
+foreach ($h in [LU.U]::Tops()) {
+  if (-not [LU.U]::IsWindowVisible($h)) { continue }
+  $dpid = 0; [void][LU.U]::GetWindowThreadProcessId($h, [ref]$dpid)
+  if ($dpid -ne $proc.Id -or $h -eq $hFrame) { continue }
+  if ([LU.U]::Cls($h) -ne '#32770') { continue }
+  $wizMsg = [LU.U]::Txt($h)
+  if ([string]::IsNullOrWhiteSpace($wizMsg)) {
+    try {
+      $w0 = [System.Windows.Automation.AutomationElement]::FromHandle($h)
+      $tc = New-Object System.Windows.Automation.PropertyCondition(
+          [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+          [System.Windows.Automation.ControlType]::Text)
+      $te = $w0.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tc)
+      $parts = @()
+      for ($i = 0; $i -lt $te.Count; $i++) {
+        try { if ($te.Item($i).Current.Name) { $parts += $te.Item($i).Current.Name } } catch { }
+      }
+      $wizMsg = ($parts -join ' / ')
+    } catch { }
+  }
+  if (-not [string]::IsNullOrWhiteSpace($wizMsg)) { break }
+}
+if ([string]::IsNullOrWhiteSpace($wizMsg)) {
+  Emit 'lum-import-finish' 'ok' ('wizard=' + $(if ($closed) { 'closed' } else { 'still-open' }))
+} else {
+  Emit 'lum-import-finish' 'ok' ('wizard=' + $(if ($closed) { 'closed' } else { 'still-open' }) + ' dialog=' + $wizMsg)
+}
+}   # end of: wizard present or not
 }   # end of: the "import a new IES first" branch
 
 # ---------------------------------------------------------------- 1b) import only
@@ -320,7 +427,7 @@ if ($Mode -eq 'import') {
   # So the step name says what is actually known: the import was requested.
   # Callers must verify by using the product (selecting it in the catalog), and
   # that verification is exactly what place_luminaire_at does before placing.
-  Emit 'lum-import-requested' 'ok' ('ies=' + (Split-Path -Leaf $IesPath) + ' verified=no')
+  Emit 'lum-import-requested' 'ok' ('ies=' + (Split-Path -Leaf $IesPath) + ' wizard=' + $(if ($closed) { 'closed' } else { 'still-open' }) + ' verified=no')
   exit 0
 }
 

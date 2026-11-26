@@ -42,7 +42,14 @@ namespace PL {
 }
 
 function Emit([string]$name, [string]$status, [string]$detail = '') {
-    Write-Output ("STEP {0} {1} {2}" -f $name, $status, $detail)
+    # Write straight to stdout instead of the pipeline. A function that emits
+    # progress AND returns a value would otherwise hand its caller an array of
+    # strings plus that value -- and a non-empty array is always truthy, so a
+    # "return $false" became "success". Measured 2026-11-26: asking for a
+    # prototype that does not exist still placed a luminaire, silently reusing
+    # whatever the catalog had selected (it landed as "Opple LEDPanelRc-...").
+    [Console]::Out.WriteLine(("STEP {0} {1} {2}" -f $name, $status, $detail))
+    [Console]::Out.Flush()
 }
 function Fail([string]$name, [string]$detail) {
     Emit $name 'fail' $detail
@@ -77,8 +84,9 @@ foreach ($c in $cands) {
 }
 if ($main -eq $null) { Fail 'init' 'main-window-not-found' }
 
-$hMain = [IntPtr]$proc.MainWindowHandle
-if ($hMain -eq [IntPtr]::Zero) { $hMain = [IntPtr]$main.Current.NativeWindowHandle }
+$hMain = [IntPtr]::Zero
+try { $hMain = [IntPtr]$main.Current.NativeWindowHandle } catch { }
+if ($hMain -eq [IntPtr]::Zero) { $hMain = [IntPtr]$proc.MainWindowHandle }
 $hFg = [PL.U]::GetForegroundWindow()
 $tidFg = 0
 if ($hFg -ne [IntPtr]::Zero) { [void][PL.U]::GetWindowThreadProcessId($hFg, [ref]$tidFg) }
@@ -225,12 +233,13 @@ function SelectPrototype([string]$want) {
     $okSel = $false
     try { $okSel = $found.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected } catch { }
     CloseCatalog $btn
-    Emit 'catalog' 'selected' ('want=' + $want + ' via=' + $matchedBy + ' got=' + $found.Current.Name + ' isSelected=' + $okSel)
+    Emit 'catalog' 'ok' ('want=' + $want + ' via=' + $matchedBy + ' got=' + $found.Current.Name + ' isSelected=' + $okSel)
     return $okSel
 }
 
 # ---------------- place ----------------
 $currentProto = $null
+$placedCount = 0
 
 for ($i = 0; $i -lt $placements.Count; $i++) {
     $p = $placements[$i]
@@ -283,6 +292,7 @@ for ($i = 0; $i -lt $placements.Count; $i++) {
     $rx = ReadVal $xEl; $ry = ReadVal $yEl; $rz = ReadVal $zEl
 
     if ($okX -and $okY -and $okZ) {
+        $placedCount = $placedCount + 1
         Emit $tag 'ok' ("want=" + $p.x + "," + $p.y + "," + $p.z +
                         " got=" + $rx + "," + $ry + "," + $rz + " name=" + $gotName)
     } else {
@@ -310,7 +320,9 @@ if ($Save) {
         Emit 'save' 'fail' ('invoke-error:' + $_.Exception.Message)
     }
 } else {
-    Emit 'save' 'skipped' 'no -Save switch'
+    Emit 'save' 'ok' 'skipped(no -Save switch)'
 }
 
-Emit 'place-done' 'ok' ("count=" + $placements.Count)
+# Report how many units really made it, not how many were requested: the two
+# differ exactly when something failed, which is when the number matters.
+Emit 'place-done' 'ok' ("placed=" + $placedCount + "/" + $placements.Count)
