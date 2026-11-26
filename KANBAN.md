@@ -468,6 +468,13 @@ Schraenke(17) / Polstermoebel(11) / Stuehle(11) / Werkbaenke(7) / Betten(5)。
          `ToolPartSpaceAssignment`（`GlobalSpaceComboBox` 选空间）、多边形点表格
          `ToolPartFieldArrangementPolyLine`（`PART_Input` x/y/z/°）。`aid_DrawPoint` 反而无数值框
          （提示「在 CAD 视窗单击/拖放」）→ 像素路线，脆，弃。
+         **⚠ 2026-11-25 实测推翻**：`aid_DrawPoint` **不是**像素路线。点击只是「创建手势」，
+         对象一经创建并选中，右侧立刻出现完整可写属性面板 ——
+         `PositionVectorControl_X/Y/Z`（原点，米）、`RotationVectorControl_X/Y/Z`（朝向，度）、
+         `LightPointHeight_Value`。写入后解包 `.evo` 逐位命中，28 盏 129 s 零失败。
+         当年判"弃"是因为**在点击画布之前读控件**，那时属性面板尚未出现。
+         现役能力：`src/executor/uia/place_luminaire_at.ps1`。详见
+         `docs/probe_place_luminaire_20261125.md`。
       6. 2026-09-06 真机实证（破坏性，工程已 dirty 后存盘 `build/mvp3_lums.evo` 177990 B）：
          `aid_ArrangementFromSpace` 激活 + Save 后拆包，`.evo` 内 `ProjectData.dat`（非
          ScenegraphScene）出现 **`LuminaireElement`×114 / `FieldArrangementElementPositionData`×114**

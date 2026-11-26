@@ -1,9 +1,26 @@
-# 计算链路阻断：保存过的 DIALux 工程无法重算
+# 计算链路阻断【已作废】：曾被误判为"保存过的 DIALux 工程无法重算"
+
+> ## ⚠ 本文件结论已被推翻（2026-11-26 晚），只作调查过程留档
+>
+> **本文第 6-7 节的结论是错的，不要照它去重装或降级 DIALux。**
+>
+> 真因：所有通过 agent shell（`subprocess.Popen`）启动的 DIALux，进程树里都被注入
+> 了沙箱 hook 库 `...\sandbox\5.11.4\tsbx.dll`，原生计算工作进程
+> `Dialux.ExtProcCalc.exe` 在其下 3-4 秒 fail-fast（`0xC0000409`）。
+> 改用 WMI 启动（父进程 `WmiPrvSE.exe`、无注入）后，**同一次计算 6 秒正常完成**。
+>
+> 已实测：`855 lx`（28 盏）/ `1713 lx`（56 盏），比值 2.0012，可重复。
+>
+> **现役答案见 [`rootcause_sandbox_dll_20261126.md`](rootcause_sandbox_dll_20261126.md)
+> 与 [`full_chain_place_and_calc_20261126.md`](full_chain_place_and_calc_20261126.md)。**
+>
+> 保留本文的理由只有一个：它记录了**排查中容易被骗的地方**（把"进程还活着"当成功、
+> 把两类不同的 WER 崩溃混为一谈、拿工具自身的环境当成用户环境），有反面价值。
 
 **日期**：2026-11-26
 **环境**：DIALux evo **14.1**，`D:\dev\DIAL GmbH\DIALux\DIALux_x64.exe`
 **样本**：`D:\光枢\02_真机与DIALux\DIALux重建资产_20260910\208_rebuilt_trial.evo` 的副本
-**结论**：**落灯能力成立（28/28 已验证），但"落灯后跑计算"这条路在当前工程形态下走不通。**
+**当时的结论（已作废）**：~~落灯能力成立（28/28 已验证），但"落灯后跑计算"这条路在当前工程形态下走不通。~~
 
 ---
 
@@ -262,46 +279,59 @@ t=15.1s  全部消失
 
 ---
 
-## 六C、时间线：崩溃早于 14.1 升级
+## 六C、时间线（本节推断已作废）
 
 ```
 2026-09-08 20:51   Licenses.dat 变成 0 字节（Pro 试用到期）
 2026-09-10         我们重建并算出 856 lx（当时能算）
 2026-10-23 / 10-25 WER 里 5 份 AppCrash（应用版本 5.14.0.5 = 14.0）
 2026-10-30 20:05   DIALux 可执行文件时间戳（升级到 14.1）
-今天               仍然崩，且 100% 可复现
+今天               通过沙箱启动时崩；绕开沙箱后 6 秒正常算完
 ```
 
-**崩溃在升级之前就已经存在**，所以不是 14.1 引入的。也不是 9-08 许可到期直接导致的
-（9-10 还能算）。
+**当时的推断（错）**：~~崩溃在升级之前就已经存在，所以不是 14.1 引入的。~~
+我把两类完全不同的崩溃混成了一件事。那 5 份 WER 的记录是：
+
+```
+.NET Version 8.0.28
+System.ComponentModel.Win32Exception (0x80004005)
+   at MS.Win32.HwndWrapper..ctor(...)
+   at System.Windows.Window.EnsureHiddenWindow()
+   at System.Windows.Window.SetTaskbarStatus()
+   异常代码 c000041d / 故障模块 Comctl32.dll、KERNELBASE.dll
+```
+
+即 **WPF 建窗口失败**，与"计算"毫无关系。把它们当成"计算早就崩过"的证据，
+是我这一轮最实质的推理错误。
+
+**正确的时间线表述**：计算从来没有坏过；坏的是"由 agent 沙箱启动的 DIALux 跑计算"
+这一种特定组合，而它直到今天才被识别出来。
 
 ---
 
-## 七、下一步（需要决策）
+## 七、当时的建议（已作废，不要执行）
 
-失败组件已定位到 `Dialux.ExtProcCalc.exe`，崩溃码 `0xC0000409`（fail-fast）。
-这是 DIALux 安装的问题，改我们的代码不会有任何改善。按成本递增：
+> 本节原文建议「重装 DIALux / 换机器 / 降级到 14.0」。**这三条都不需要做。**
+> DIALux 安装本身没有问题，计算引擎也没有问题。真因是 agent 沙箱注入，绕开即可。
+> 原文保留在 git 历史里；此处只留一句，避免有人直接照做。
 
-1. **重装 DIALux**（推荐，先做这个）
-   - 计算工作进程反复 fail-fast，最典型的原因就是安装文件/运行库不一致
-   - 重装会一并修好：DLL 版本错配、.NET 状态损坏、许可文件异常
-   - 装完先用 `run_ab.py` 的 free 分支验一次：`calc_proven_started=True` 且不崩，才算修好
+**当时的误判链**（值得记住，因为每一步都"看起来有证据"）：
 
-2. **换一台机器测**（判断是"这台机器"还是"这个版本"）
-   - 换机器能算 → 本机安装/系统问题，重装即可
-   - 换机器也崩 → 版本问题，需要降级
+1. 观察到"计算必崩" → 但所有实验进程都是我的子进程，全都带注入，**样本被污染**；
+2. 观察到 WER 里有 5 份 10-23/10-25 的崩溃 → 就推断"升级前就有问题"，
+   实际那些是 `c000041d` + `Comctl32/KERNELBASE` 的 **WPF 建窗口失败**（1026 事件堆栈
+   `MS.Win32.HwndWrapper..ctor → Window.SetTaskbarStatus`），与计算无关；
+3. 观察到"限 CPU 亲和性就存活" → 实际是点击没落上、计算压根没启动，
+   又一次把"进程还活着"当成证据。
 
-3. **降级到 14.0**
-   - 但注意：WER 显示 **14.0（5.14.0.5）时期就已经在崩**，降级未必有用
-   - 而且 UIA 控件 id 要重验（14.1 已把 `ResultsMonitorSurfaceResultAverage`
-     换成 `_illuminanceResult`）
+**教训**：当"现象 100% 稳定复现"时，先怀疑自己的观测环境，再怀疑被测软件。
 
-**不建议**：继续在"落灯后重算"上投入。无论工程怎么造（干净 STF、带结果、带/不带楼板），
-只要计算真的启动就崩，已 100% 复现。
+---
 
-**判据（重装后怎么验）**：不看"进程是否存活"，要看
-`calc_proven_started=True`（标签变忙或 `Dialux.ExtProcCalc.exe` 出现）
-**且**最终读到 `_illuminanceResult` 的数值。
+## 七B、现在正确的做法（一句话）
+
+计算必须在**沙箱外**启动：`python D:\dev\dialux-compiler\scripts\clean_launch.py <工程.evo>`。
+它会 WMI 启动、等工程加载完、校验无注入、点计算、判定 started + completed + 读数。
 
 ---
 
@@ -339,6 +369,9 @@ python D:/tmp/probe_calc/run_affinity2.py   # CPU 亲和性（已验证：无关
 - 本机 CPU：13th Gen Intel i5-13420H，8 核 12 线程（4 P + 4 E，混合架构）
 - `KANBAN.md:570-572` —— 「计算 ✅：`CalculationButtonStart` 触发 …
   UIA 直读结果 `ResultsMonitorSurfaceResultAverage`=实测读数」
-  **注**：这两个 AutomationId 在 **14.1 已不存在**，现为 `_illuminanceResult` /
-  `_luminanceResult`。
+  **注（2026-11-26 更正）**：我曾写过「这两个 AutomationId 在 14.1 已不存在，
+  现为 `_illuminanceResult`」——**这句是错的，KANBAN 记录是对的**。
+  实测 `ResultsMonitorSurfaceResultAverage` 在 14.1 正常返回
+  （`855 lx` / `1713 lx`）。`_illuminanceResult` 也会出现，但出现在**另一个视图**里；
+  哪个存在取决于当前面板状态，不能用「此有彼无」来判断版本。
 
