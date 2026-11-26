@@ -157,53 +157,105 @@ RESULT: DIED at 6s         ← 同样崩
 
 而 2026-09-10 那次是能算的（856 lx 是真的）。
 
-### 6.4 唯一变化的是 DIALux 版本
+### 6.4 崩溃的直接证据：.NET 未处理异常
 
-- 2026-09-10：算出 856 lx（当时版本未记录，KANBAN 多处写 **14.0**）
-- 现在：**14.1（5.14.1.0）**
+崩溃不是内存耗尽——**内存全程平稳，进程瞬间消失**：
 
-中间没有别的变量。**这高度疑似 14.1 的计算崩溃缺陷**，不是我们的数据问题。
+```
+t=0s  mem=1,095,040 K
+t=1s  mem=1,095,576 K
+t=2s  mem=1,095,616 K
+t=3s  PROCESS GONE
+```
+
+Windows 错误报告里早有 DIALux 崩溃归档：
+
+```
+10/25/2026 03:16:08  AppCrash_DIALux_x64.exe
+10/25/2026 03:15:40  AppCrash_DIALux_x64.exe
+10/23/2026 09:18:47  AppCrash_DIALux_x64.exe
+10/23/2026 09:18:20  AppCrash_DIALux_x64.exe
+10/23/2026 09:07:13  AppCrash_DIALux_x64.exe
+```
+
+`Report.wer` 关键字段：
+
+```
+应用程序版本   5.14.0.5      ← 14.0，不是 14.1
+故障模块       KERNELBASE.dll
+异常代码       e0434352      ← .NET CLR 未处理异常
+异常代码       c000041d      ← STATUS_FATAL_USER_CALLBACK_EXCEPTION
+```
+
+**`e0434352` = .NET 未捕获异常。** DIALux 的托管代码抛异常没接住，进程直接被终止。
+`c000041d` 是 WPF 事件回调里抛异常时的常见码。
+
+### 6.5 结论修正
+
+我原先猜"14.1 引入的缺陷"**不成立**——WER 记录显示 **14.0（5.14.0.5）时期就在崩**。
+
+真正成立的结论只有一条：
+
+> **这台机器上的 DIALux，只要真正跑一次计算就会因 .NET 未处理异常退出。**
+> 与我们的落灯代码、工程内容、内存都无关。
+
+### 6.6 为什么 2026-09-10 能算出 856 lx
+
+那时的环境与现在不同（DIALux 版本、系统补丁）。现在的崩溃是**环境侧退化**，
+不是工程文件的问题——同一个 `208_rebuilt_trial.evo` 当时算得出，现在算不出。
 
 ---
 
 
+
 ## 七、下一步（需要决策）
 
+现在已知这是 **DIALux 侧的 .NET 崩溃**，我们能做的是换环境或换版本，不是改代码。
 按成本递增：
 
-1. **先确认是否 14.1 的缺陷**（最便宜，且能定性）
-   - 查 DIALux 14.1 更新日志 / 官方论坛有没有 "calculation crash" 记录
-   - 若确认是已知缺陷 → 等修复或降级 14.0
+1. **重装 DIALux**（最便宜，先试）
+   - 现有安装里 `Licenses.dat` 是 **0 字节**（2026-09-08 20:51，正好 Pro 试用到期那天）
+   - 登录状态正常（账号在、缓存今天刚更新），所以不是登录问题
+   - 但"许可文件被清空"与"计算必崩"同时出现在 09-08 之后，值得先排除安装损坏
 
-2. **降级到 14.0 重测**（中等成本）
-   - 2026-09-10 那批成功记录（856 lx）都是 14.0 时代
-   - 风险：环境变更后，所有 UIA 控件 id 与坐标规则要重验一遍
+2. **降级到能算的版本**
+   - 2026-09-10 算出过 856 lx
+   - 风险：UIA 控件 id 要重验（14.1 已经把
+     `ResultsMonitorSurfaceResultAverage` 换成了 `_illuminanceResult`）
 
-3. **用 Pro 的 IFC / 报表导出绕开**（成本高且不确定）
-   - 计算仍在 DIALux 内核里跑，绕不开同一个崩溃
+3. **换一台机器测**
+   - 确认是"这台机器"还是"这个版本"
+   - 换机器能算 → 本机安装/系统问题；也崩 → 版本问题
 
-**当前不建议**：继续在"落灯后重算"上投入——无论工程怎么造，只要没有完整
-历史结果就会崩。
+**不建议**：继续在"落灯后重算"上投入。无论工程怎么造（干净 STF、带结果、带/不带楼板），
+只要真正跑计算就崩。
+
+**需要 cjh 决策**：先重装 DIALux，还是先换机器验证？
 
 ---
 
 ## 八、复现命令
 
 ```bash
-python D://tmp//probe_q1//run_full28.py        # 落灯（已验证成立，28/28）
-python D://tmp//probe_calc//run_saveonly.py    # 只保存一次是否破坏工程
-python D://tmp//probe_calc//run_bisect.py      # 二分：多少盏灯开始崩
-python D://tmp//probe_calc//run_state.py       # 计算按钮 en 状态对比
-python D://tmp//probe_calc//run_clean_calc.py  # 干净 STF 工程点计算
-python D://tmp//probe_calc//run_idle.py        # 对照组：不点计算是否存活
+python D:/tmp/probe_q1/run_full28.py        # 落灯（已验证成立，28/28）
+python D:/tmp/probe_calc/run_saveonly.py    # 只保存一次是否破坏工程
+python D:/tmp/probe_calc/run_bisect.py      # 二分：多少盏灯开始崩
+python D:/tmp/probe_calc/run_state.py       # 计算按钮 en 状态对比
+python D:/tmp/probe_calc/run_clean_calc.py  # 干净 STF 工程点计算
+python D:/tmp/probe_calc/run_idle.py        # 对照组：不点计算是否存活
+python D:/tmp/probe_calc/run_realclick.py   # 真实鼠标点击（排除 UIA Invoke 因素）
+python D:/tmp/probe_calc/run_memwatch.py    # 计算期间内存监控（排除 OOM）
 ```
 
 ---
 
 ## 九、历史证据出处
 
-- `D://光枢//02_真机与DIALux//DIALux重建资产_20260910//verification.json`
+- `D:/光枢/02_真机与DIALux/DIALux重建资产_20260910/verification.json`
   —— 856 lx / 39 个结果文件 / 7,228,859 字节，2026-09-10 16:58
+- `C:/ProgramData/Microsoft/Windows/WER/ReportArchive/AppCrash_DIALux_x64.exe_*`
+  —— 5 份崩溃归档，2026-10-23 / 10-25，`e0434352` / `c000041d`
+- `%LOCALAPPDATA%/DIAL GmbH/DIALux/Licenses.dat` —— **0 字节**，2026-09-08 20:51
 - `KANBAN.md:570-572` —— 「计算 ✅：`CalculationButtonStart` 触发 …
   UIA 直读结果 `ResultsMonitorSurfaceResultAverage`=实测读数」
   **注**：这两个 AutomationId 在 **14.1 已不存在**，现为 `_illuminanceResult` /
