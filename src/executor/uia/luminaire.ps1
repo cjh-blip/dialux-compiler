@@ -22,7 +22,7 @@ param(
     [string]$ProcessName = 'DIALux_x64',
     [int]$CountX = 0,
     [int]$CountY = 0,
-    [ValidateSet('place','replace')][string]$Mode = 'place',
+    [ValidateSet('place','replace','import')][string]$Mode = 'place',
     [ValidateSet('all','selected')][string]$Scope = 'all',
     [string]$SourcePrototype = '',
     # Was 12000: too narrow for the list-select fallback when the dialog has to
@@ -302,6 +302,27 @@ foreach ($h in [LU.U]::Tops()) {
 if ($paywall) { Close-Popups; Emit 'lum-import' 'fail' 'paywall'; exit 1 }
 Emit 'lum-import' 'ok'
 }   # end of: the "import a new IES first" branch
+
+# ---------------------------------------------------------------- 1b) import only
+# Mode=import stops here. Needed by the "place at drawing coordinates" chain:
+# placing by coordinate selects an EXISTING catalog prototype, so the product has
+# to be imported into the project first. Before this mode existed the only ways in
+# were place (import + auto grid, which destroys the coordinates) and replace
+# (import + swap prototypes of existing luminaires) -- neither is usable.
+# No save: the catalog entry lives in memory, and the placement action saves later.
+if ($Mode -eq 'import') {
+  Close-Popups
+  # 2026-11-26 measured: evo does NOT report whether the file was accepted. After
+  # importing a brand-new IES with different photometry and pressing Save, the
+  # project still had the same prototype count and the file was unchanged -- i.e.
+  # the dialog flow completed and nothing was added. Emitting "ok" here would be a
+  # false positive, and this same import block is shared with place/replace.
+  # So the step name says what is actually known: the import was requested.
+  # Callers must verify by using the product (selecting it in the catalog), and
+  # that verification is exactly what place_luminaire_at does before placing.
+  Emit 'lum-import-requested' 'ok' ('ies=' + (Split-Path -Leaf $IesPath) + ' verified=no')
+  exit 0
+}
 
 # ---------------------------------------------------------------- 2) switch tool
 Close-Popups

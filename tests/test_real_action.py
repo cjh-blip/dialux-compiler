@@ -27,13 +27,13 @@ def _parse_out(capsys) -> list[dict]:
     return [json.loads(ln) for ln in lines]
 
 
-def test_list_has_seven_actions(capsys) -> None:
+def test_list_has_eight_actions(capsys) -> None:
     ra = _load()
     assert ra.main(["--list"]) == 0
     (payload,) = _parse_out(capsys)
-    assert payload["actions"] == ["export_report", "import_stf", "place_furniture",
-                                  "place_luminaire_at", "place_luminaires",
-                                  "replace_luminaires", "ugr"]
+    assert payload["actions"] == ["export_report", "import_luminaire", "import_stf",
+                                  "place_furniture", "place_luminaire_at",
+                                  "place_luminaires", "replace_luminaires", "ugr"]
 
 
 def test_ok_channel_streams_steps_then_receipt(capsys) -> None:

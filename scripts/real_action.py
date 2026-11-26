@@ -130,6 +130,29 @@ def _ch_replace_luminaires(params: Dict[str, Any], emit: Any, cancel: Any) -> Tu
     return ok, data, "" if ok else _events_err(events)
 
 
+def _ch_import_luminaire(params: Dict[str, Any], emit: Any,
+                         cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
+    """只把型号导入工程灯具目录，不排布、不保存。
+
+    供"按图纸坐标落灯"前置使用：坐标落灯是从目录里挑已有原型，
+    型号必须先入目录。place 会连自动排布一起做，replace 只换已有灯具。
+    """
+    from src.executor.uia.luminaire import import_luminaire, import_succeeded
+
+    ies = params.get("ies")
+    if not ies:
+        raise ValueError("缺参数 ies（要导入的 IES/LDT/GLDF 文件路径）")
+    events = import_luminaire(ies, cancel_check=cancel, on_step=emit)
+    ok = import_succeeded(events)
+    # verified 恒为 False：DIALux 不回报导入是否被接受（2026-11-26 实测，
+    # 见 docs/ 与 luminaire.py 的 import_succeeded 注释）。调用方要用"能不能
+    # 选中这个型号"来判，而不是信这一步的回执。
+    data = {"steps": len(events), "ies": str(ies),
+            "prototype": Path(str(ies)).stem, "verified": False,
+            "note": "导入流程已走完，但 evo 不回报是否接受；以能否选中该型号为准"}
+    return ok, data, "" if ok else _events_err(events)
+
+
 def _ch_place_luminaire_at(params: Dict[str, Any], emit: Any,
                            cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
     """按显式坐标逐盏落灯（不排队列、不靠自动排布）。"""
@@ -221,6 +244,7 @@ def _ch_export_report(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[b
 
 ACTIONS: Dict[str, Channel] = {
     "import_stf": _ch_import_stf,
+    "import_luminaire": _ch_import_luminaire,
     "place_luminaires": _ch_place_luminaires,
     "place_luminaire_at": _ch_place_luminaire_at,
     "replace_luminaires": _ch_replace_luminaires,

@@ -182,14 +182,36 @@ function SelectPrototype([string]$want) {
     $items = $lst.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cond)
     $found = $null
     $names = @()
-    foreach ($it in $items) {
-        $nm = $it.Current.Name
-        $names += $nm
-        if ([string]::IsNullOrWhiteSpace($want)) { continue }
-        if ($nm -like ("*" + $want + "*")) { $found = $it; break }
+    foreach ($it in $items) { $names += $it.Current.Name }
+    # $want may carry several candidates separated by '|', most specific first.
+    # The catalog name does not always equal the IES file name: one and the same
+    # product shows up as "NPTLED351_NVC.IES" in one project and as
+    # "LEDPanelRc-S-Re295-30W-4000-WH-U19 (140063718)" in another, i.e. the
+    # manufacturer prefix and the extension get dropped by evo. Trying a single
+    # guess therefore fails on perfectly valid input, so callers pass a list.
+    # Each candidate is additionally expanded with the prefix-stripped form, the
+    # same rule luminaire.ps1 already uses for the arrange path -- one product
+    # must not resolve differently depending on which action places it.
+    $cands = @()
+    foreach ($raw in ([string]$want).Split('|')) {
+        $c = $raw.Trim()
+        if ($c.Length -eq 0) { continue }
+        if ($cands -notcontains $c) { $cands += $c }
+        if ($c -match '^[^_]+_(.+)$') {
+            $stripped = $Matches[1]
+            if ($cands -notcontains $stripped) { $cands += $stripped }
+        }
     }
-    if ($found -eq $null -and [string]::IsNullOrWhiteSpace($want) -and $items.Count -gt 0) {
+    $matchedBy = ''
+    foreach ($c in $cands) {
+        foreach ($it in $items) {
+            if ($it.Current.Name -like ("*" + $c + "*")) { $found = $it; $matchedBy = $c; break }
+        }
+        if ($found -ne $null) { break }
+    }
+    if ($found -eq $null -and $cands.Count -eq 0 -and $items.Count -gt 0) {
         $found = $items.Item(0)
+        $matchedBy = '(first)'
     }
     if ($found -eq $null) {
         CloseCatalog $btn
@@ -203,7 +225,7 @@ function SelectPrototype([string]$want) {
     $okSel = $false
     try { $okSel = $found.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Current.IsSelected } catch { }
     CloseCatalog $btn
-    Emit 'catalog' 'selected' ('want=' + $want + ' got=' + $found.Current.Name + ' isSelected=' + $okSel)
+    Emit 'catalog' 'selected' ('want=' + $want + ' via=' + $matchedBy + ' got=' + $found.Current.Name + ' isSelected=' + $okSel)
     return $okSel
 }
 
