@@ -148,13 +148,24 @@ def test_driver_ps1_fill_pastes_and_fail_cleans():
 
 
 # ---------------------------------------------------------------- 4) luminaire.ps1
-def test_luminaire_ps1_pastes_absolute_path():
-    """② 全路径粘贴导航（绕共享最近目录）＋开载后清窗＋轮询窗加宽。"""
+def test_luminaire_ps1_writes_absolute_path():
+    """全路径走 WM_SETTEXT，且**不靠回读**判成败。
+
+    2026-11-26 截图实测：路径写进文件名框后**确实渲染出来了**，但
+    GetWindowText 与 UIA 都读回空（shell 把编辑框寄宿在 XAML 里）。旧代码拿
+    回读当判据，于是每次都说"没粘上"，退回列表选择——而列表选择只在文件恰好
+    位于对话框当前目录时才成立，全新 IES 就报 target-not-in-dialog。
+    所以：写入用 WM_SETTEXT（带超时），判据交给"点打开后有没有出现导入向导"。
+    """
     t = _src(LUMINAIRE_PS1)
-    assert "Set-Clipboard" in t and "0x0302" in t
-    assert "Cancel-FileDialogs }" in t, "BM_CLICK 开窗后要清残留（与 driver 同病）"
-    assert "[int]$TimeoutMs = 30000" in t, "12s 轮询窗太窄（回执原话），已加宽"
-    assert "target-not-in-dialog" in t          # 兜底路仍在：粘贴失败退回列表选择
+    assert "SendMessageTimeoutStr" in t, "WM_SETTEXT 必须带超时，否则忙时会挂死"
+    assert "0x000C" in t, "要写的是 WM_SETTEXT"
+    assert "Set-Clipboard" not in t, "回读不可信，剪贴板那条路已废弃"
+    assert "Cancel-FileDialogs }" in t, "开窗后要清残留（与 driver 同病）"
+    assert "target-not-in-dialog" in t, "兜底路仍在：写不进去时退回列表选择"
+    # 兜底不许用 while 套 FindFirst：单次 UIA 调用能挂 121 s，循环来不及看表
+    assert "while ($swL.ElapsedMilliseconds" not in t, \
+        "兜底搜索不能是循环，UIA 阻塞会绕过自带的超时判断"
 
 
 # ------------------------------------------------------- 5) 2026-10-20 复核轮回执改点
@@ -167,8 +178,10 @@ def test_driver_ps1_pastes_exactly_one_target():
         f"driver 的 WM_PASTE 必须只发一个目标，实测 {t.count('0x0302')} 处")
     assert "$pasteTarget" in t, "目标选择（内层 Edit 优先）必须显式写出来"
     lum = _src(LUMINAIRE_PS1)
-    assert lum.count("0x0302") == 1, (
-        f"luminaire 的 WM_PASTE 必须只发一个目标，实测 {lum.count('0x0302')} 处")
+    # luminaire 已改走 WM_SETTEXT（回读不可信，见上一条用例），不再用 WM_PASTE；
+    # 但若哪天有人把粘贴加回来，仍然只能有一个目标，否则路径会写两遍。
+    assert lum.count("0x0302") <= 1, (
+        f"luminaire 若用 WM_PASTE 必须只发一个目标，实测 {lum.count('0x0302')} 处")
 
 
 def test_driver_ps1_readback_gate_needs_the_real_path():

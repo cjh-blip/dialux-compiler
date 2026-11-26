@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import threading
 from pathlib import Path
 from typing import List, Optional
 
@@ -218,29 +219,57 @@ def import_luminaire(
         raise RuntimeError(f"起不了 PowerShell：{exc}") from exc
 
     cancelled = False
-    assert proc.stdout is not None
-    for line in proc.stdout:
-        if cancel_check is not None and cancel_check():
-            proc.kill()
-            cancelled = True
-            logger.warning("收到停止请求，导入中止")
-            break
-        parsed = _parse(line)
-        if parsed is None:
-            continue
-        name, ok, detail = parsed
-        ev = StepEvent(name=name, title=_LUM_STEPS.get(name, name),
-                       ok=ok, detail=detail, progress=100.0 if ok else 50.0)
-        events.append(ev)
-        if on_step is not None:
-            on_step(ev)
-        if not ok:
-            break
+    timed_out = {"hit": False}
+
+    def _watchdog() -> None:
+        """看门狗：UI 卡住时也要能退出。
+
+        2026-11-26 实测：驱动侧同步 SendMessage 打到一个忙着的对话框会永不返回，
+        stdout 一直开着，读循环因此永远阻塞——`proc.wait(timeout)` 在读到 EOF
+        之后才执行，根本兜不住（一次真实挂死：外层 580 s 才被杀）。所以超时必须
+        由**杀进程**来触发：进程一死 stdout 关闭，循环自然结束。
+        """
+        if proc.poll() is None:
+            timed_out["hit"] = True
+            logger.error("导入驱动超时 %ds，已杀掉", timeout_s)
+            try:
+                proc.kill()
+            except Exception:  # noqa: BLE001 - 杀不掉也不能再抛
+                pass
+
+    timer = threading.Timer(timeout_s, _watchdog)
+    timer.daemon = True
+    timer.start()
     try:
-        proc.wait(timeout=timeout_s)
+        assert proc.stdout is not None
+        for line in proc.stdout:
+            if cancel_check is not None and cancel_check():
+                proc.kill()
+                cancelled = True
+                logger.warning("收到停止请求，导入中止")
+                break
+            parsed = _parse(line)
+            if parsed is None:
+                continue
+            name, ok, detail = parsed
+            ev = StepEvent(name=name, title=_LUM_STEPS.get(name, name),
+                           ok=ok, detail=detail, progress=100.0 if ok else 50.0)
+            events.append(ev)
+            if on_step is not None:
+                on_step(ev)
+            if not ok:
+                break
+    finally:
+        timer.cancel()
+    try:
+        proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
         proc.kill()
-        logger.error("导入驱动超时 %ds，已杀掉", timeout_s)
+
+    if timed_out["hit"]:
+        events.append(StepEvent(
+            "timeout", "导入超时", False,
+            f"驱动 {timeout_s}s 未返回（界面卡住），已杀进程", 0.0))
 
     if cancelled:
         events.append(StepEvent("cancelled", "已停止", False, "导入中途被中止", 0.0))
