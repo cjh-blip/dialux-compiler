@@ -168,6 +168,7 @@ def import_luminaire(
     ies_path: str | Path,
     *,
     process_name: str = "DIALux_x64",
+    target_pid: int = 0,
     timeout_s: int = 150,
     cancel_check: Optional[callable] = None,
     on_step: Optional[callable] = None,
@@ -203,6 +204,8 @@ def import_luminaire(
         "-ProcessName", process_name,
         "-Mode", "import",
     ]
+    if target_pid:
+        cmd += ["-TargetPid", str(int(target_pid))]
     logger.info("只导入灯具型号：%s", ies.name)
 
     events: List[StepEvent] = []

@@ -119,10 +119,14 @@ def test_place_at_ps1_reports_which_candidate_matched() -> None:
 def test_import_step_name_never_claims_verified() -> None:
     """步骤名必须说"已提交导入（未验证）"，不许叫"导入完成"。
 
-    2026-11-26 实测：给工程里没有、光通也不同的 IES，走完流程后保存，
-    原型数 4→4、字节数不变、文件名在 ProjectData.dat 里 0 次命中。
-    这一步的回执只能证明"流程走完"，不能证明"型号可用"。名字一旦叫 done/ok，
-    上游就会把它当成结果——这正是要防的假成功。
+    2026-11-26 两次实测：
+    1) 只走完文件对话框就报 ok 时，保存后工程原型数 4→4、字节数不变、
+       文件名在 ProjectData.dat 里 0 次命中 —— 假成功。
+    2) 补上「点完成」后，产品真的可用（落下的灯对象名为
+       ``NVC PROBE_IMPORT_002.IES``），但工程文件里依然数不到新原型，
+       因为导入的是**目录项**，不是序列化的 prototype。
+    所以"流程走完"永远不等于"型号可用"，名字不能声称 done，
+    判据只能交给下游：落灯时能不能选中这个原型。
     """
     t = _src(LUMINAIRE_PS1)
     assert "lum-import-requested" in t
@@ -138,3 +142,58 @@ def test_import_action_marks_verified_false() -> None:
     assert '"verified": False' in seg
 
 
+
+
+# ---------------------------------------------------------------- 导入向导
+
+
+def test_ps1_finishes_the_import_wizard() -> None:
+    """Open 之后必须点「完成」，否则 evo 根本不会把产品放进目录。
+
+    2026-11-26 cjh 发现：文件对话框关掉后，窗口左边还挂着一个
+    「IES 导入和属性」向导（FinishPage / CancelPage + 尺寸与配光字段）。
+    老代码到文件对话框就收工并报 ok，于是向导一直等人工点击，
+    保存出来的工程什么都没变——这才是"新型号导不进去"的真因。
+    """
+    t = _src(LUMINAIRE_PS1)
+    assert "FinishPage" in t, "必须去找向导的完成按钮"
+    assert "lum-import-finish" in t, "完成这一步要有独立回执"
+    # 事件顺序：文件对话框 -> 完成向导 -> 只导入模式收尾
+    i_dlg = t.find("ImportLuminaire")
+    i_fin = t.find("'FinishPage'")
+    i_req = t.find("lum-import-requested")
+    assert 0 < i_dlg < i_fin < i_req, "顺序必须是 打开文件 -> 完成向导 -> 收尾"
+
+
+def test_ps1_does_not_fail_when_no_wizard_appears() -> None:
+    """目录里已有该产品时 evo 会去重、不弹向导，这不是失败。
+
+    实测：第二次导入同一份 IES 得到 `wizard-not-found`，紧接着却能落下一盏
+    名为 `NVC PROBE_IMPORT_002.IES` 的灯。把这种情况判失败会打断本来可用的流程。
+    """
+    t = _src(LUMINAIRE_PS1)
+    assert "fail 'wizard-not-found'" not in t, "无向导不能判失败"
+    assert "wizard=none" in t, "要如实说是「没有向导（已在目录里）」"
+
+
+def test_ps1_popup_filter_uses_the_measured_frame() -> None:
+    """弹窗过滤不能用 MainWindowHandle：WMI 启动时它指向 76x35 辅助窗口。
+
+    后果不是找不到控件这么轻——真主窗口会被当成弹窗，Close-Popups 会对它
+    发 WM_CLOSE，等于自己把 DIALux 关掉。
+    """
+    t = _src(LUMINAIRE_PS1)
+    assert "$hFrame" in t, "必须先量出真正的 frame 句柄"
+    assert "$h -eq [IntPtr]$proc.MainWindowHandle" not in t, \
+        "弹窗过滤里不许再出现 MainWindowHandle"
+
+
+def test_import_action_accepts_target_pid() -> None:
+    """多实例时必须能指定进程，否则会操作到别的工程上。"""
+    sig = inspect.signature(import_luminaire)
+    assert "target_pid" in sig.parameters, "import_luminaire 必须支持 target_pid"
+    src = (Path(__file__).resolve().parent.parent
+           / "src" / "executor" / "uia" / "luminaire.py").read_text(encoding="utf-8")
+    seg = src[src.find("def import_luminaire"):]
+    seg = seg[:seg.find("def place_luminaires")]
+    assert '"-TargetPid"' in seg
