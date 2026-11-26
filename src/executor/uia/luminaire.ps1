@@ -52,6 +52,17 @@ namespace LU {
     [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int GetWindowText(IntPtr h, StringBuilder s, int max);
     [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern int GetClassName(IntPtr h, StringBuilder s, int max);
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode, EntryPoint="SendMessageW")]
+    public static extern IntPtr SendMessageW(IntPtr h, int m, IntPtr w, string l);
+    // Timeout variants: a plain SendMessage blocks until the target thread pumps
+    // the message. If the file dialog is busy (enumerating a folder, building
+    // thumbnails) that never happens and the whole import hangs forever --
+    // measured 2026-11-26: one run sat for 580 s until the outer timeout killed
+    // it. SMTO_ABORTIFHUNG (0x0002) plus a few seconds is all we need.
+    [DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")]
+    public static extern IntPtr SendMessageTimeoutStr(IntPtr h, int m, IntPtr w, string l, int flags, int ms, out IntPtr res);
+    [DllImport("user32.dll", SetLastError=true, EntryPoint="SendMessageTimeoutW")]
+    public static extern IntPtr SendMessageTimeout(IntPtr h, int m, IntPtr w, IntPtr l, int flags, int ms, out IntPtr res);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, int m, IntPtr w, IntPtr l);
     public static string Txt(IntPtr h) { StringBuilder b = new StringBuilder(1024); GetWindowText(h, b, 1024); return b.ToString(); }
     public static string Cls(IntPtr h) { StringBuilder b = new StringBuilder(256); GetClassName(h, b, 256); return b.ToString(); }
@@ -68,8 +79,19 @@ namespace LU {
 }
 
 function Emit([string]$name, [string]$status, [string]$detail = '') {
-    Write-Output ("STEP {0} {1} {2}" -f $name, $status, $detail)
+    # Straight to stdout, flushed per line. Two reasons:
+    #  1) progress: the shell UI shows steps while they happen, not after;
+    #  2) forensics: when a step hangs and the driver gets killed, a buffered
+    #     pipe loses everything -- measured 2026-11-26, a 150 s hang produced
+    #     zero STEP lines, so the blocking step could not be identified.
+    [Console]::Out.WriteLine(("STEP {0} {1} {2}" -f $name, $status, $detail))
+    [Console]::Out.Flush()
 }
+
+# First light: prove the driver started and which mode it is in. Without this a
+# hang produces zero output and there is no way to tell "never started" from
+# "started and blocked" (measured 2026-11-26: 150 s of silence).
+Emit 'lum-start' 'ok' ('mode=' + $Mode + ' target=' + $TargetPid)
 
 if ($TargetPid -gt 0) {
   $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
@@ -101,6 +123,7 @@ if ($main -ne $null) { try { $hMain = [IntPtr]$main.Current.NativeWindowHandle }
 # popup makes Close-Popups close DIALux itself. Prefer the measured frame.
 $hFrame = $hMain
 if ($hFrame -eq [IntPtr]::Zero) { $hFrame = [IntPtr]$proc.MainWindowHandle }
+Emit 'lum-win' 'ok' ('pid=' + $proc.Id + ' frame=' + $hFrame)
 $COND = [System.Windows.Automation.Condition]::TrueCondition
 
 function ById([string]$id, [int]$ms = 5000) {
@@ -122,7 +145,8 @@ function Close-Popups {
     $cls = [LU.U]::Cls($h)
     if ($cls -eq '#32770') {
       $c2 = [LU.U]::GetDlgItem($h, 2)
-      if ($c2 -ne [IntPtr]::Zero) { [void][LU.U]::SendMessage($c2, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero) }
+      if ($c2 -ne [IntPtr]::Zero) { $r1 = [IntPtr]::Zero
+        [void][LU.U]::SendMessageTimeout($c2, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero, 0x0002, 3000, [ref]$r1) }
     } else {
       $closed = $false
       try {
@@ -141,7 +165,8 @@ function Cancel-FileDialogs {
     $dpid = 0; [void][LU.U]::GetWindowThreadProcessId($h, [ref]$dpid)
     if ($dpid -ne $proc.Id) { continue }
     if ([LU.U]::Cls($h) -eq '#32770' -and [LU.U]::GetDlgItem($h, 2) -ne [IntPtr]::Zero -and [LU.U]::GetDlgItem($h, 1148) -ne [IntPtr]::Zero) {
-      [void][LU.U]::SendMessage([LU.U]::GetDlgItem($h, 2), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+      $r2 = [IntPtr]::Zero
+      [void][LU.U]::SendMessageTimeout([LU.U]::GetDlgItem($h, 2), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero, 0x0002, 3000, [ref]$r2)
     }
   }
   Start-Sleep -Milliseconds 600
@@ -215,6 +240,7 @@ $target = Split-Path -Leaf $IesPath
 # ---------------------------------------------------------------- 1) import IES
 Close-Popups
 Cancel-FileDialogs
+Emit 'lum-clean' 'ok' 'popups cleared'
 $full = (Resolve-Path -LiteralPath $IesPath).Path
 $f = ById 'File'
 if ($f -eq $null) { Emit 'lum-import' 'fail' 'file-menu-missing'; exit 1 }
@@ -230,89 +256,95 @@ $il = ById 'ImportLuminaire' 4000
 if ($il -eq $null) { Emit 'lum-import' 'fail' 'import-luminaire-missing'; exit 1 }
 $il.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 $hDlg = Find-FileDialog $proc.Id 15000
+Emit 'lum-dlg' 'ok' ('hwnd=' + $hDlg)
 if ($hDlg -eq [IntPtr]::Zero) { Emit 'lum-import' 'fail' 'file-dialog-not-found'; exit 1 }
 Start-Sleep -Milliseconds 3000
 
-# --- navigate: paste the absolute path first (folder independent) ----------
-# 2026-10-19 E2 measured: the dialog opens in DIALux's SHARED recent folder,
-# which the previous action has just rewritten, so the file-name list lookup
-# below misses a perfectly valid $IesPath -> 'target-not-in-dialog' (2 of 2).
-# Only clipboard + WM_PASTE works on this dialog family: SetWindowText reads
-# back but never renders (measured), and typed input is rewritten by the local
-# IME (an ASCII path comes back as full-width punctuation -- measured). WM_PASTE
-# needs no focus, so there is no foreground/IME dance here.
-#
-# 2026-10-20 review round, same defect as dialux_driver.ps1: WM_PASTE was sent
-# to BOTH the ComboBoxEx and its inner Edit -> the SAME path written twice ->
-# 'file name invalid'. ONE target only, and a readback that must carry $full.
-$pasted = $false
+# --- type the absolute path, then judge by the OUTCOME ---------------------
+# 2026-11-26, measured with a screenshot: WM_SETTEXT on Edit(1148) DOES put
+# "D:/.../PROBE_NEW_004.IES" into the file-name field and it renders -- but
+# GetWindowText on that edit returns EMPTY (the shell hosts it in XAML), and so
+# does the UIA read. The old code took that empty read as "paste failed" and fell
+# back to picking the row by name, which only works when the file already sits in
+# the folder the dialog shows. Consequence: a brand-new IES died with
+# 'target-not-in-dialog' while its path was visibly sitting in the box.
+# So: write the path, click Open, and judge by what evo does next -- it either
+# raises the import wizard (FinishPage) or it does not. Readback proves nothing.
 $hCombo = [LU.U]::GetDlgItem($hDlg, 1148)
+$hEdit = [IntPtr]::Zero
 if ($hCombo -ne [IntPtr]::Zero) {
-  $hEdit = [LU.U]::FindWindowEx($hCombo, [IntPtr]::Zero, 'Edit', [NullString]::Value)
-  if ($hEdit -eq [IntPtr]::Zero) {
-    $hInner = [LU.U]::FindWindowEx($hCombo, [IntPtr]::Zero, 'ComboBox', [NullString]::Value)
-    if ($hInner -ne [IntPtr]::Zero) {
-      $hEdit = [LU.U]::FindWindowEx($hInner, [IntPtr]::Zero, 'Edit', [NullString]::Value)
-    }
+  $hInner = [LU.U]::FindWindowEx($hCombo, [IntPtr]::Zero, 'ComboBox', [NullString]::Value)
+  if ($hInner -ne [IntPtr]::Zero) {
+    $hEdit = [LU.U]::FindWindowEx($hInner, [IntPtr]::Zero, 'Edit', [NullString]::Value)
   }
-  if ($hEdit -ne [IntPtr]::Zero) {
-    $oldClip = $null
-    $clipOk = $false
-    try { $oldClip = Get-Clipboard -Raw; $clipOk = $true } catch { }
-    try {
-      Set-Clipboard -Value $full
-      [void][LU.U]::SendMessage($hEdit, 0x0302, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_PASTE, single target
-      Start-Sleep -Milliseconds 250
-    } catch { }
-    if ($clipOk) { try { Set-Clipboard -Value $oldClip } catch { } }   # restore the user's clipboard
-    # Readback: poll and only accept a value that CARRIES $full. The old single
-    # read judged empty on every 2026-10-20 run and dropped us into the list
-    # fallback even when the paste had landed; a stale non-empty read must not
-    # count either. Gate 2 = the dialog's UIA Name tree (the Win32 read of an
-    # edit in ANOTHER process can legitimately come back empty).
-    $gotLum = ''
-    for ($gi = 0; $gi -lt 6 -and $gotLum.Length -eq 0; $gi++) {
-      if ($gi -gt 0) { Start-Sleep -Milliseconds 250 }
-      $sb = New-Object System.Text.StringBuilder 1024
-      [void][LU.U]::GetWindowText($hEdit, $sb, 1024)
-      $t = $sb.ToString()
-      if ($t.IndexOf($full, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $gotLum = $t }
-    }
-    if ($gotLum.Length -eq 0) {
-      $uiaLum = Read-LumFieldUiA $hDlg $full
-      if ($uiaLum.IndexOf($full, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { $gotLum = $uiaLum }
-    }
-    # Exactly once: a doubled path is the double-paste symptom -- do NOT click
-    # Open on it (the modal it raises blocks the next step). Falling through to
-    # the list-select path below rewrites the field with the item's own path.
-    if ($gotLum -ne '' -and (Count-LumPath $gotLum $full) -eq 1) { $pasted = $true }
+  if ($hEdit -eq [IntPtr]::Zero) {
+    $hEdit = [LU.U]::FindWindowEx($hCombo, [IntPtr]::Zero, 'Edit', [NullString]::Value)
+  }
+}
+$typed = $false
+if ($hEdit -ne [IntPtr]::Zero) {
+  try {
+    $res = [IntPtr]::Zero
+    [void][LU.U]::SendMessageTimeoutStr($hEdit, 0x000C, [IntPtr]::Zero, $full, 0x0002, 3000, [ref]$res)   # WM_SETTEXT
+    Start-Sleep -Milliseconds 600
+    $typed = $true
+  } catch { }
+}
+
+$hOpen = [LU.U]::GetDlgItem($hDlg, 1)
+if ($hOpen -eq [IntPtr]::Zero) {
+  Cancel-FileDialogs
+  Emit 'lum-import' 'fail' 'open-button-not-found'
+  exit 1
+}
+
+if ($typed) {
+  Emit 'lum-typed' 'ok' ('typed=' + $typed)
+  # PostMessage, not SendMessage: BM_CLICK has to be queued. The synchronous form
+  # blocks for as long as the dialog thread is busy, and its timeout variant
+  # reports failure by DROPPING the click -- measured 2026-11-26: Open never
+  # fired, no wizard appeared, and the fallback then hung inside one UIA call.
+  [void][LU.U]::PostMessage($hOpen, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)   # BM_CLICK = Open
+  Start-Sleep -Milliseconds 1500
+  if ([LU.U]::IsWindowVisible($hDlg)) {
+    # Still up: the queued click did not take. Force it synchronously, bounded so
+    # a busy dialog cannot hang us.
+    $r3 = [IntPtr]::Zero
+    [void][LU.U]::SendMessageTimeout($hOpen, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero, 0x0002, 12000, [ref]$r3)
+  }
+  Emit 'lum-open' 'ok' 'open clicked' 
+
+  # Two spaced checks instead of a tight loop: evo parses the photometry here, and
+  # a UIA call made while its UI thread is busy can block for minutes.
+  Start-Sleep -Milliseconds 6000
+  if ((ById 'FinishPage' 2000) -eq $null) {
+    Start-Sleep -Milliseconds 5000
+    [void](ById 'FinishPage' 2000)
   }
 }
 
-if ($pasted) {
-  $hOpen = [LU.U]::GetDlgItem($hDlg, 1)
-  if ($hOpen -eq [IntPtr]::Zero) { Cancel-FileDialogs; Emit 'lum-import' 'fail' 'open-button-not-found'; exit 1 }
-  [void][LU.U]::SendMessage($hOpen, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)        # BM_CLICK = Open
-} else {
-$dlg = [System.Windows.Automation.AutomationElement]::FromHandle($hDlg)
-$nc = New-Object System.Windows.Automation.PropertyCondition(
-    [System.Windows.Automation.AutomationElement]::NameProperty, $target)
-$it = $null
-$swL = [Diagnostics.Stopwatch]::StartNew()
-while ($swL.ElapsedMilliseconds -lt $TimeoutMs -and $it -eq $null) {
+Emit 'lum-wait' 'ok' 'wizard poll done'
+# Fallback: the path route raised no wizard. Pick the row by name -- this works
+# exactly when the file is already inside the folder the dialog is showing.
+if ((ById 'FinishPage' 400) -eq $null) {
+  $dlg = [System.Windows.Automation.AutomationElement]::FromHandle($hDlg)
+  $nc = New-Object System.Windows.Automation.PropertyCondition(
+      [System.Windows.Automation.AutomationElement]::NameProperty, $target)
+  # ONE attempt: a loop cannot enforce a timeout around a blocking UIA call.
+  # Measured 2026-11-26: a single FindFirst sat for 121 s and ignored the clock.
   $it = $dlg.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $nc)
-  if ($it -eq $null) { Start-Sleep -Milliseconds 500 }
+  if ($it -eq $null) {
+    Cancel-FileDialogs
+    Emit 'lum-import' 'fail' ('target-not-in-dialog:' + $target)
+    exit 1
+  }
+  $it.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+  Start-Sleep -Milliseconds 400
+  $it.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 }
-if ($it -eq $null) { Cancel-FileDialogs; Emit 'lum-import' 'fail' 'target-not-in-dialog'; exit 1 }
-$it.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-Start-Sleep -Milliseconds 400
-$it.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-}
-Start-Sleep -Milliseconds 5000
-# Dismiss a dialog BM_CLICK left behind (measured in dialux_driver.ps1: BM_CLICK
-# performs the load but never destroys the window). No-op when the list-select
-# path closed it itself; a lingering modal collapses the main window's UIA tree
-# and breaks every later step.
+
+# BM_CLICK performs the load but never destroys the window (measured): close a
+# leftover file dialog so it cannot collapse the main window's UIA tree later.
 if ([LU.U]::IsWindowVisible($hDlg)) { Cancel-FileDialogs }
 # paywall check
 $paywall = $false
