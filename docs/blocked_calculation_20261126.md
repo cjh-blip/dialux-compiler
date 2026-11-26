@@ -208,43 +208,122 @@ Windows 错误报告里早有 DIALux 崩溃归档：
 
 
 
+## 六A、失败组件已定位：`Dialux.ExtProcCalc.exe`
+
+计算不是在主进程里跑的，DIALux 会**另起一个工作进程**。用 200 ms 轮询监控整个进程族：
+
+```
+t= 0.5s  DIALux_x64 mem=1,090,152 K | DIALux.exe | Dial.Logging.Process
+t= 3.7s  DIALux_x64 mem=1,109,668 K | Dialux.ExtProcCalc#25664 mem=42,452 K  ← 计算工作进程启动
+t= 5.9s  ExtProcCalc mem=68,300 K
+t= 7.5s  ExtProcCalc mem=26,664 K                                            ← 内存骤降
+t= 8.3s  ExtProcCalc mem=24,700 K
+t= 9.1s  DIALux_x64 与 ExtProcCalc 同时消失
+t=15.1s  全部消失
+```
+
+**崩溃时主进程与计算工作进程同时死亡**，退出码 `3221226505` = **`0xC0000409`**
+（`STATUS_STACK_BUFFER_OVERRUN` / fail-fast）。这不是优雅退出，是运行时主动终止自己。
+
+工作进程内存从 68 MB 掉到 24 MB 再消失，说明它死在计算中途，不是算完。
+
+---
+
+## 六B、一个被我自己推翻的假设：CPU 亲和性
+
+这台机器是 **13th Gen Intel i5-13420H**，8 核 12 线程 = **4 个 P 核（超线程 8）+ 4 个 E 核**，
+典型的**大小核混合架构**。`CpuInfo.txt` 证明 DIALux 会做 CPU 特性探测。混合架构上
+多线程计算崩掉是有先例的，所以我测了 CPU 亲和性限制。
+
+第一次测试看起来像成功：
+
+```
+全部 12 线程 (0xFFF)   CRASHED at 5s
+前 8 个逻辑核 (0x0FF)  SURVIVED
+前 4 个逻辑核 (0x00F)  SURVIVED
+```
+
+但**这是假象**。问题在我没有验证"计算是否真的启动了"。加上这个验证后：
+
+```
+不限制     click_started_calc=True   calc_proven_started=True   CRASHED at 6s
+限 P 核    click_started_calc=False  calc_proven_started=False  alive 120s
+```
+
+**限制 P 核那几次，点击根本没落到按钮上，计算压根没启动**，所以进程当然不崩。
+亲和性与崩溃无关。
+
+教训写在这里：**"进程还活着"不是"计算成功"的证据。** 必须同时证明
+(a) 计算真的启动了（标签变忙 / 工作进程出现），(b) 算完了并出了数。
+
+另注：早期几次给错了 PID——DIALux 是「启动器 `DIALux.exe` + 真进程 `DIALux_x64.exe`」结构，
+限制启动器不能让已在运行的子进程受限。后来改成按窗口归属定位 `DIALux_x64` 并用
+`GetProcessAffinityMask` 回读确认，才拿到可信数据。
+
+---
+
+## 六C、时间线：崩溃早于 14.1 升级
+
+```
+2026-09-08 20:51   Licenses.dat 变成 0 字节（Pro 试用到期）
+2026-09-10         我们重建并算出 856 lx（当时能算）
+2026-10-23 / 10-25 WER 里 5 份 AppCrash（应用版本 5.14.0.5 = 14.0）
+2026-10-30 20:05   DIALux 可执行文件时间戳（升级到 14.1）
+今天               仍然崩，且 100% 可复现
+```
+
+**崩溃在升级之前就已经存在**，所以不是 14.1 引入的。也不是 9-08 许可到期直接导致的
+（9-10 还能算）。
+
+---
+
 ## 七、下一步（需要决策）
 
-现在已知这是 **DIALux 侧的 .NET 崩溃**，我们能做的是换环境或换版本，不是改代码。
-按成本递增：
+失败组件已定位到 `Dialux.ExtProcCalc.exe`，崩溃码 `0xC0000409`（fail-fast）。
+这是 DIALux 安装的问题，改我们的代码不会有任何改善。按成本递增：
 
-1. **重装 DIALux**（最便宜，先试）
-   - 现有安装里 `Licenses.dat` 是 **0 字节**（2026-09-08 20:51，正好 Pro 试用到期那天）
-   - 登录状态正常（账号在、缓存今天刚更新），所以不是登录问题
-   - 但"许可文件被清空"与"计算必崩"同时出现在 09-08 之后，值得先排除安装损坏
+1. **重装 DIALux**（推荐，先做这个）
+   - 计算工作进程反复 fail-fast，最典型的原因就是安装文件/运行库不一致
+   - 重装会一并修好：DLL 版本错配、.NET 状态损坏、许可文件异常
+   - 装完先用 `run_ab.py` 的 free 分支验一次：`calc_proven_started=True` 且不崩，才算修好
 
-2. **降级到能算的版本**
-   - 2026-09-10 算出过 856 lx
-   - 风险：UIA 控件 id 要重验（14.1 已经把
-     `ResultsMonitorSurfaceResultAverage` 换成了 `_illuminanceResult`）
+2. **换一台机器测**（判断是"这台机器"还是"这个版本"）
+   - 换机器能算 → 本机安装/系统问题，重装即可
+   - 换机器也崩 → 版本问题，需要降级
 
-3. **换一台机器测**
-   - 确认是"这台机器"还是"这个版本"
-   - 换机器能算 → 本机安装/系统问题；也崩 → 版本问题
+3. **降级到 14.0**
+   - 但注意：WER 显示 **14.0（5.14.0.5）时期就已经在崩**，降级未必有用
+   - 而且 UIA 控件 id 要重验（14.1 已把 `ResultsMonitorSurfaceResultAverage`
+     换成 `_illuminanceResult`）
 
 **不建议**：继续在"落灯后重算"上投入。无论工程怎么造（干净 STF、带结果、带/不带楼板），
-只要真正跑计算就崩。
+只要计算真的启动就崩，已 100% 复现。
 
-**需要 cjh 决策**：先重装 DIALux，还是先换机器验证？
+**判据（重装后怎么验）**：不看"进程是否存活"，要看
+`calc_proven_started=True`（标签变忙或 `Dialux.ExtProcCalc.exe` 出现）
+**且**最终读到 `_illuminanceResult` 的数值。
 
 ---
 
 ## 八、复现命令
 
 ```bash
-python D:/tmp/probe_q1/run_full28.py        # 落灯（已验证成立，28/28）
+# 落灯（已验证成立，28/28 逐位命中）
+python D:/tmp/probe_q1/run_full28.py
+
+# 严谨 A/B：必须同时证明计算真的启动过，才判定存活/崩溃
+python D:/tmp/probe_calc/run_ab.py
+
+# 失败组件定位：计算时监控整个进程族
+python D:/tmp/probe_calc/run_procwatch.py
+
+# 其他诊断
 python D:/tmp/probe_calc/run_saveonly.py    # 只保存一次是否破坏工程
 python D:/tmp/probe_calc/run_bisect.py      # 二分：多少盏灯开始崩
 python D:/tmp/probe_calc/run_state.py       # 计算按钮 en 状态对比
-python D:/tmp/probe_calc/run_clean_calc.py  # 干净 STF 工程点计算
 python D:/tmp/probe_calc/run_idle.py        # 对照组：不点计算是否存活
-python D:/tmp/probe_calc/run_realclick.py   # 真实鼠标点击（排除 UIA Invoke 因素）
-python D:/tmp/probe_calc/run_memwatch.py    # 计算期间内存监控（排除 OOM）
+python D:/tmp/probe_calc/run_memwatch.py    # 内存监控（排除 OOM）
+python D:/tmp/probe_calc/run_affinity2.py   # CPU 亲和性（已验证：无关）
 ```
 
 ---
@@ -254,9 +333,12 @@ python D:/tmp/probe_calc/run_memwatch.py    # 计算期间内存监控（排除 
 - `D:/光枢/02_真机与DIALux/DIALux重建资产_20260910/verification.json`
   —— 856 lx / 39 个结果文件 / 7,228,859 字节，2026-09-10 16:58
 - `C:/ProgramData/Microsoft/Windows/WER/ReportArchive/AppCrash_DIALux_x64.exe_*`
-  —— 5 份崩溃归档，2026-10-23 / 10-25，`e0434352` / `c000041d`
+  —— 5 份崩溃归档，2026-10-23 / 10-25，`e0434352` / `c000041d`，应用版本 5.14.0.5
 - `%LOCALAPPDATA%/DIAL GmbH/DIALux/Licenses.dat` —— **0 字节**，2026-09-08 20:51
+- `C:/ProgramData/DIAL GmbH/DIALux/CpuInfo.txt` —— DIALux 会探测 CPU 特性
+- 本机 CPU：13th Gen Intel i5-13420H，8 核 12 线程（4 P + 4 E，混合架构）
 - `KANBAN.md:570-572` —— 「计算 ✅：`CalculationButtonStart` 触发 …
   UIA 直读结果 `ResultsMonitorSurfaceResultAverage`=实测读数」
   **注**：这两个 AutomationId 在 **14.1 已不存在**，现为 `_illuminanceResult` /
   `_luminanceResult`。
+
