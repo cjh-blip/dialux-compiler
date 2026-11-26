@@ -74,6 +74,15 @@
   与 `Update check beendet`），窗口出现 ≠ 可操作。
 - **不要用 `MainWindowHandle` 定位 DIALux 主窗口**。WMI 启动时系统会把它判给
   一个 76×35 的辅助窗口，按它找子孙控件永远失败。取该 pid 面积最大的顶层 UIA 元素。
+- **UIA 的文本「回读」不能当写入成功的判据**（2026-11-26 截图实证）：shell 对话框
+  把编辑框寄宿在 XAML 里，`WM_SETTEXT` 写得进去、画面也渲染出来，
+  但 `GetWindowText` 与 UIA 读回**都是空**。判据只能是"下一步发生了什么"。
+- **不许用同步 `SendMessage` 驱动 DIALux 对话框**：目标线程一忙就永不返回。
+  用 `SendMessageTimeout` + `SMTO_ABORTIFHUNG`；要"点一下"就用 `PostMessage` 排队。
+- **不许用 `while` 循环包 UIA `FindFirst` 来"等"**：单次调用可阻塞 121 s，
+  循环里的时间判断根本执行不到。要么单次尝试后明确失败，要么把等待交给外部看门狗。
+- **长驻子进程必须有看门狗**：只在读到 EOF 之后才 `wait(timeout)` 是假超时。
+  到点直接杀进程并补一条失败回执。见 `docs/import_luminaire_channel_20261126.md`。
 - 简单任务直跑，高风险任务进闭环（拆解 → 执行 → 审查 → 验收）
 
 ## MVP 路线
