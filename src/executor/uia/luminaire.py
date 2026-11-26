@@ -32,6 +32,7 @@ LUMINAIRE_PS1 = resource_path("src/executor/uia/luminaire.ps1")
 # STEP 顺序（与 .ps1 Emit 对应）。权重平均，因为每步都是秒级 UI 操作。
 _LUM_STEPS = {
     "lum-import": "导入灯具型号",
+    "lum-import-requested": "已提交导入（未验证）",
     "lum-tool": "切换灯具工具",
     "lum-select": "选定当前灯具",
     "lum-arrange": "自动排布灯具",
@@ -149,6 +150,98 @@ def _last_ok(events: List[StepEvent]) -> bool:
     """是否跑到完成步且全 ok。"""
     return (bool(events) and all(e.ok for e in events)
             and events[-1].name in ("lum-done", "rep-done"))
+
+
+def import_succeeded(events: List[StepEvent]) -> bool:
+    """只导入模式的成败：停在 ``lum-import-requested`` 且全程 ok。
+
+    **这不等于"型号已在工程里"。** 实测（2026-11-26）：导入一份光通不同、
+    工程里没有的 IES 后保存，工程的原型数与字节数都不变，文件名在
+    ``ProjectData.dat`` 里出现 0 次——DIALux 不回报它是否接受了文件。
+    所以本函数只证明"导入流程走完了"，真正是否可用要由后续选型/落灯来验。
+    """
+    return (bool(events) and all(e.ok for e in events)
+            and events[-1].name == "lum-import-requested")
+
+
+def import_luminaire(
+    ies_path: str | Path,
+    *,
+    process_name: str = "DIALux_x64",
+    timeout_s: int = 150,
+    cancel_check: Optional[callable] = None,
+    on_step: Optional[callable] = None,
+) -> List[StepEvent]:
+    """只把灯具型号导入当前工程的灯具目录，不排布、不保存。
+
+    为什么需要这个动作：按图纸坐标落灯时，落灯脚本是"在工程灯具目录里找一个
+    已有原型"，所以型号必须先进入目录。既有的两条路都不能用 ——
+    ``place`` 会连 ``ArrangementFromSpace`` 一起做（覆盖坐标与数量），
+    ``replace`` 只对已存在的灯具换原型。导入结果留在内存里，后续落灯动作保存。
+
+    **已知限制（2026-11-26 实测）**：DIALux 不回报文件是否被接受。给一份工程里
+    没有、光通也不同的 IES 走完流程后，保存的工程里原型数（4→4）与字节数都不变，
+    文件名在 ``ProjectData.dat`` 里出现 0 次。所以本动作"成功"只代表流程走完，
+    不代表型号真的可用；判据必须是"落灯时能不能选中这个原型"。
+    """
+    if not LUMINAIRE_PS1.exists():
+        raise FileNotFoundError(f"布灯驱动脚本缺失：{LUMINAIRE_PS1}")
+    ies = Path(ies_path)
+    if not ies.exists():
+        raise FileNotFoundError(f"灯具文件不存在：{ies}")
+
+    try:
+        from .driver import auto_answer_save_prompt
+        auto_answer_save_prompt(process_name)
+    except Exception:  # pragma: no cover - 预检失败不应阻塞主流程
+        logger.debug("保存弹窗预检跳过")
+
+    cmd = [
+        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", str(LUMINAIRE_PS1),
+        "-IesPath", str(ies.resolve()),
+        "-ProcessName", process_name,
+        "-Mode", "import",
+    ]
+    logger.info("只导入灯具型号：%s", ies.name)
+
+    events: List[StepEvent] = []
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8", errors="replace", bufsize=1,
+        )
+    except OSError as exc:
+        raise RuntimeError(f"起不了 PowerShell：{exc}") from exc
+
+    cancelled = False
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        if cancel_check is not None and cancel_check():
+            proc.kill()
+            cancelled = True
+            logger.warning("收到停止请求，导入中止")
+            break
+        parsed = _parse(line)
+        if parsed is None:
+            continue
+        name, ok, detail = parsed
+        ev = StepEvent(name=name, title=_LUM_STEPS.get(name, name),
+                       ok=ok, detail=detail, progress=100.0 if ok else 50.0)
+        events.append(ev)
+        if on_step is not None:
+            on_step(ev)
+        if not ok:
+            break
+    try:
+        proc.wait(timeout=timeout_s)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        logger.error("导入驱动超时 %ds，已杀掉", timeout_s)
+
+    if cancelled:
+        events.append(StepEvent("cancelled", "已停止", False, "导入中途被中止", 0.0))
+    return events
 
 
 _REPLACE_STEPS = {
