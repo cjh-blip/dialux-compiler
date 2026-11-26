@@ -60,6 +60,20 @@
 - **IR schema 是宪法**，解析器/规则引擎/执行器全部围绕它
 - **一次只做 1 个 MVP**，不跳步
 - **测试是验收标准**，pytest 全绿 ≠ 功能正确，真实图纸 / DIALux 真机验证才算数
+- **禁止用 `subprocess.Popen` 直接启动 DIALux**（2026-11-26 实测）。
+  agent 沙箱会往进程树注入 `tsbx.dll`，原生计算工作进程 `Dialux.ExtProcCalc.exe`
+  在其下 3–4 s fail-fast（`0xC0000409`），表现为"DIALux 计算必崩"，
+  但**是观测环境的问题，不是 DIALux 的问题**。
+  一律走 `scripts/clean_launch.py`（WMI 启动，父进程 `WmiPrvSE`，无注入）。
+  见 `docs/rootcause_sandbox_dll_20261126.md`。
+- **判定真机动作成功，必须同时满足 started 与 completed**。
+  "进程还活着"不是证据：点击会因前台锁定落到别的窗口，产生假存活；
+  这个坑已导致两次错误结论。计算类动作要 `CalculationCommandText` 变成忙标签
+  **且**日志出现 `Calculation: Total duration was` **且**读到具体数值。
+- **驱动 DIALux UI 前必须先确认工程加载完**（日志同时出现 `Project: Loaded`
+  与 `Update check beendet`），窗口出现 ≠ 可操作。
+- **不要用 `MainWindowHandle` 定位 DIALux 主窗口**。WMI 启动时系统会把它判给
+  一个 76×35 的辅助窗口，按它找子孙控件永远失败。取该 pid 面积最大的顶层 UIA 元素。
 - 简单任务直跑，高风险任务进闭环（拆解 → 执行 → 审查 → 验收）
 
 ## MVP 路线
