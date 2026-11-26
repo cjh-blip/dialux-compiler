@@ -218,6 +218,29 @@ def wait_for_frame(pid: int, workdir: Path, timeout_s: int = 120) -> str:
     return last or "timeout"
 
 
+def wait_project_loaded(pid: int, timeout_s: int = 180) -> bool:
+    """Wait until the project has finished loading, not merely a window exists.
+
+    The frame shows up ~12 s after launch, but a multi-megabyte project keeps
+    loading for another ~10 s. Driving the toolbar in that gap makes UIA calls
+    fail (the luminaire tool is not registered yet), and the failure looks like
+    'button missing' rather than 'not ready'. 'Update check beendet' is only
+    written once startup is fully complete, so it is the honest signal.
+    """
+    log = LOG_DIR / f"DIALux_Logfile_{pid}.log"
+    deadline = time.time() + timeout_s
+    while time.time() < deadline:
+        if pid not in dialux_pids():
+            return False
+        if log.exists():
+            txt = log.read_text(encoding="utf-8", errors="replace")
+            if "Project: Loaded" in txt and "Update check beendet" in txt:
+                time.sleep(4)
+                return True
+        time.sleep(2)
+    return False
+
+
 def calculate(pid: int, workdir: Path, timeout_s: int = 300) -> dict:
     """Click Calculate, wait for the run to finish, read the numbers back."""
     click = _write(workdir / "ps", "click_calc.ps1", CLICK_PS)
@@ -275,6 +298,10 @@ def main() -> int:
     if not frame.startswith("FRAME="):
         print("ABORT: no usable window")
         return 3
+    if not wait_project_loaded(pid):
+        print("ABORT: project never finished loading")
+        return 4
+    print("project loaded")
     res = calculate(pid, workdir)
     for k, v in res.items():
         if k == "click_log":

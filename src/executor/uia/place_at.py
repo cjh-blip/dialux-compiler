@@ -95,6 +95,7 @@ def place_luminaires_at(
     placements: Iterable[Dict[str, Any]],
     *,
     process_name: str = "DIALux_x64",
+    target_pid: int = 0,
     save: bool = True,
     timeout_s: Optional[int] = None,
     cancel_check: Optional[callable] = None,
@@ -106,6 +107,8 @@ def place_luminaires_at(
         placements: 每条含 ``x/y/z``（米），可选 ``rot_z``（度）、``prototype``
             （DIALux 灯具目录里条目的名称子串，如 ``NPTLED351``）。``prototype``
             为空时用目录第一项——只在"工程里只有一种灯"时安全。
+        target_pid: 指定要驱动的 DIALux 进程。**只要可能存在多个实例就应传**；
+            否则脚本按"最新启动且带主窗口"挑选，容易操作到别的工程上。
         save: 落完是否保存。批量落灯建议只在最后保存一次（默认 True）。
         timeout_s: 总超时；不给则按盏数估算（BASE + N × PER_UNIT）。
         cancel_check: 每读到一行 STEP 调用，True 则杀进程（DIALux 内是半成品）。
@@ -132,6 +135,8 @@ def place_luminaires_at(
             "-PlanPath", str(plan_path),
             "-ProcessName", process_name,
         ]
+        if target_pid and int(target_pid) > 0:
+            cmd += ["-TargetPid", str(int(target_pid))]
         if save:
             cmd.append("-Save")
 

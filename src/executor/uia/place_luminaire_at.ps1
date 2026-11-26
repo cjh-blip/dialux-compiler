@@ -14,6 +14,7 @@
 param(
     [Parameter(Mandatory = $true)][string]$PlanPath,
     [string]$ProcessName = 'DIALux_x64',
+    [int]$TargetPid = 0,
     [int]$TimeoutMs = 8000,
     [switch]$Save
 )
@@ -48,17 +49,36 @@ function Fail([string]$name, [string]$detail) {
     exit 1
 }
 
-$proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
-        Where-Object { $_.MainWindowHandle -ne 0 } |
-        Sort-Object StartTime -Descending | Select-Object -First 1
+if ($TargetPid -gt 0) {
+    $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
+} else {
+    $proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
+            Where-Object { $_.MainWindowHandle -ne 0 } |
+            Sort-Object StartTime -Descending | Select-Object -First 1
+}
 if ($proc -eq $null) { Fail 'init' 'no-window-process' }
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $pc = New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $proc.Id)
-$main = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $pc)
+
+# Never trust MainWindowHandle. When evo is started by WMI the OS hands the
+# "main window" title to a 76x35 helper window, so neither its handle nor its
+# descendants contain the toolbar -- every later ById call then fails with
+# btn-missing. Take every top-level window owned by the pid and keep the largest.
+$cands = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $pc)
+$main = $null
+$bestArea = -1
+foreach ($c in $cands) {
+    try {
+        $r = $c.Current.BoundingRectangle
+        $a = [double]$r.Width * [double]$r.Height
+        if ($a -gt $bestArea) { $bestArea = $a; $main = $c }
+    } catch { }
+}
 if ($main -eq $null) { Fail 'init' 'main-window-not-found' }
 
 $hMain = [IntPtr]$proc.MainWindowHandle
+if ($hMain -eq [IntPtr]::Zero) { $hMain = [IntPtr]$main.Current.NativeWindowHandle }
 $hFg = [PL.U]::GetForegroundWindow()
 $tidFg = 0
 if ($hFg -ne [IntPtr]::Zero) { [void][PL.U]::GetWindowThreadProcessId($hFg, [ref]$tidFg) }
