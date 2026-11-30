@@ -242,7 +242,78 @@ def _ch_export_report(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[b
     return True, data, ""
 
 
+def _ch_launch_dialux(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
+    """启动 DIALux（可选打开工程），等到主窗口和工程都就绪。
+
+    为什么把它做成一个通道，而不是让界面自己 subprocess：启动必须走 WMI
+    （``clean_launch``），Popen 会被宿主沙箱注入 tsbx.dll，计算进程直接 fail-fast
+    （根因见 docs/rootcause_sandbox_dll_20261126.md）。界面层没有这条约束，
+    也不该有。
+    """
+    evo = params.get("evo")
+    if not evo:
+        return False, {}, "缺参数 evo（.evo 绝对路径）：落灯和计算都要有一个已打开的工程"
+    if not Path(str(evo)).is_file():
+        return False, {}, f"工程文件不存在：{evo}"
+
+    import sys as _sys
+
+    here = Path(__file__).resolve().parent
+    if str(here) not in _sys.path:
+        _sys.path.insert(0, str(here))
+    from clean_launch import launch, wait_for_frame, wait_project_loaded
+    from src.executor.uia.driver import StepEvent
+
+    work = params.get("work") or str(Path(str(evo)).parent)
+    if cancel():
+        return False, {}, "已取消（还没启动）"
+
+    emit(StepEvent(name="dlx-launch", title="启动 DIALux", ok=True,
+                   detail="打开 " + Path(str(evo)).name, progress=10.0))
+    pid = int(launch(Path(str(evo)), Path(str(work))))
+    emit(StepEvent(name="dlx-pid", title="进程已起", ok=True,
+                   detail=f"pid={pid}", progress=40.0))
+
+    frame = wait_for_frame(pid, Path(work))
+    emit(StepEvent(name="dlx-frame", title="主窗口出现", ok=bool(frame),
+                   detail=frame or "等不到窗口", progress=70.0))
+    if not frame:
+        return False, {"pid": pid}, "DIALux 起来了但没有窗口"
+
+    loaded = wait_project_loaded(pid)
+    emit(StepEvent(name="dlx-loaded", title="工程加载完成", ok=bool(loaded),
+                   detail="Project: Loaded" if loaded else "等不到 Project: Loaded",
+                   progress=95.0))
+    if not loaded:
+        return False, {"pid": pid, "frame": frame}, \
+            "窗口起来了，但工程没有加载完成（大工程要更久；先别落灯）"
+    return True, {"pid": pid, "frame": frame, "evo": str(evo) if evo else None}, ""
+
+
+def _ch_calculate(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
+    """触发 DIALux 计算并等到结果就绪。
+
+    为什么需要它：``export_report`` 只导出、不触发计算，``ugr`` 顺带算但只算眩光。
+    少了这一条，「算完读数」导出的永远是上一轮的数。
+    """
+    from src.executor.uia.calc import calculate, calculate_succeeded
+
+    events = calculate(
+        process_name=str(params.get("process_name") or "DIALux_x64"),
+        timeout_s=int(params.get("timeout_s") or 900),
+        calc_button_id=str(params.get("calc_button_id") or ""),
+        cancel_check=cancel,
+        on_step=emit,
+    )
+    ok = calculate_succeeded(events)
+    data = {"steps": len(events),
+            "via": next((e.detail for e in events if e.name == "calc-wait"), "")}
+    return ok, data, "" if ok else _events_err(events)
+
+
 ACTIONS: Dict[str, Channel] = {
+    "calculate": _ch_calculate,
+    "launch_dialux": _ch_launch_dialux,
     "import_stf": _ch_import_stf,
     "import_luminaire": _ch_import_luminaire,
     "place_luminaires": _ch_place_luminaires,
