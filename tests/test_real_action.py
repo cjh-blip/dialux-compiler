@@ -27,13 +27,14 @@ def _parse_out(capsys) -> list[dict]:
     return [json.loads(ln) for ln in lines]
 
 
-def test_list_has_eight_actions(capsys) -> None:
+def test_list_has_all_actions(capsys) -> None:
     ra = _load()
     assert ra.main(["--list"]) == 0
     (payload,) = _parse_out(capsys)
-    assert payload["actions"] == ["export_report", "import_luminaire", "import_stf",
-                                  "place_furniture", "place_luminaire_at",
-                                  "place_luminaires", "replace_luminaires", "ugr"]
+    assert payload["actions"] == ["calculate", "export_report", "import_luminaire",
+                                  "import_stf", "launch_dialux", "place_furniture",
+                                  "place_luminaire_at", "place_luminaires",
+                                  "replace_luminaires", "ugr"]
 
 
 def test_ok_channel_streams_steps_then_receipt(capsys) -> None:
@@ -115,3 +116,24 @@ def test_all_channels_accept_on_step() -> None:
                place_furniture, measure_ugr, export_report):
         assert "on_step" in inspect.signature(fn).parameters, fn.__name__
         assert "cancel_check" in inspect.signature(fn).parameters, fn.__name__
+
+
+def test_launch_dialux_requires_evo() -> None:
+    """没给 .evo 要当场说清，而不是去起一个不知道开什么的 DIALux。
+
+    参数校验必须排在 clean_launch / driver 导入之前：导入要拉 UIA 和 WMI，
+    为一个空参数付这个代价不值，报错也会被导入噪声淹没。
+    """
+    ra = _load()
+    ok, data, err = ra._ch_launch_dialux({}, lambda e: None, lambda: False)
+    assert ok is False
+    assert data == {}
+    assert "evo" in err
+
+
+def test_launch_dialux_rejects_missing_file(tmp_path) -> None:
+    ra = _load()
+    ok, _, err = ra._ch_launch_dialux(
+        {"evo": str(tmp_path / "没有这个工程.evo")}, lambda e: None, lambda: False)
+    assert ok is False
+    assert "不存在" in err

@@ -15,8 +15,13 @@
 
 | 门禁 | 命令 | 结果 |
 |---|---|---|
-| 测试 | `python -m pytest tests/ -q` | **干净 clone：278 passed / 3 skipped（总 281），退出码 0**（3 项 skip 为缺 build/ 运行产物的环境性跳过；2026-10-19 Mac 实测，+10＝E2 改码静态契约 10 项（`test_e2_ps1_contracts.py`）；有产物的 Windows 环境预期 277 / 1、总数同为 281，待他们复核；前次 2026-10-18 实测 268+3＝271、原 2026-10-16 双侧复核为总 263） |
+| 测试 | `python -m pytest tests/ -q` | **2026-11-30 Windows 实测：432 passed / 3 skipped（总 435），退出码 0**；同一轮 ruff 0 errors。此前干净 clone：278 passed / 3 skipped（总 281） |
 | lint | `python -m ruff check .` | **0 errors（All checks passed）**，退出码 0，ruff **0.15.1** |
+
+- **2026-11-30 变更**：新增 `launch_dialux` / `calculate` 两条通道（`real_action.py`），
+  合计 10 个动作；新增 `calc.ps1`（纯 ASCII）、`calc.py`、`test_powershell_exe.py`、
+  `test_resource_root.py`；`test_real_action.py` 的清单断言随之改为 10 项。
+  435 = 432 passed + 3 skipped。
 
 - pytest 9.0.2，configfile `pytest.ini`（testpaths=tests、addopts=-ra、pythonpath=.）；
   281 = 收集总数（干净 clone：278 passed + 3 skipped；2026-10-19 加 E2 改码静态契约 10 项）；
