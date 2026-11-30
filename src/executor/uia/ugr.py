@@ -24,7 +24,7 @@ from dataclasses import dataclass, field
 from typing import List, Optional, Tuple
 
 from .driver import StepEvent, _parse
-from src.core.env import resource_path
+from src.core.env import powershell_exe, resource_path
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +176,7 @@ def measure_ugr(
         raise FileNotFoundError(f"UGR 驱动脚本缺失：{UGR_PS1}")
 
     cmd = [
-        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", str(UGR_PS1),
         "-StepDeg", str(step_deg),
         "-RangeFromDeg", str(range_from),

@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 from .driver import StepEvent, _parse
-from src.core.env import resource_path
+from src.core.env import powershell_exe, resource_path
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +130,7 @@ def place_luminaires_at(
         plan_path = Path(tmp.name)
 
         cmd = [
-            "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-File", str(PLACE_PS1),
             "-PlanPath", str(plan_path),
             "-ProcessName", process_name,

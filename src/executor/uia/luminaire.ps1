@@ -106,8 +106,18 @@ Emit 'lum-start' 'ok' ('mode=' + $Mode + ' target=' + $TargetPid)
 if ($TargetPid -gt 0) {
   $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
 } else {
-  $proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
-          Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+  $cands = @(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue)
+  $proc = $cands | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+  if ($proc -eq $null -and $cands.Count -gt 0) {
+    # MainWindowHandle = 0 does NOT mean "no window": .NET reports 0 whenever it
+    # cannot resolve a main window (window owned by a child process, different
+    # desktop, host started at another integrity level). Measured 2026-11-30:
+    # inside the frozen host the process was clearly running, yet this gate said
+    # no-dialux-process. Fall back to any process with the name and let the UIA
+    # "largest top-level element" check below decide -- the WMI launch path
+    # already relies on exactly that check.
+    $proc = $cands | Select-Object -First 1
+  }
 }
 if ($proc -eq $null) { Emit 'lum-import' 'fail' 'no-dialux-process'; exit 1 }
 $root = [System.Windows.Automation.AutomationElement]::RootElement

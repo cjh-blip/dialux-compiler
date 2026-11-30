@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from src.core.env import resource_path
+from src.core.env import powershell_exe, resource_path
 
 logger = logging.getLogger(__name__)
 
@@ -236,7 +236,7 @@ def run_import(
 
     # 禁触：房间下拉（缺陷 9），任何自动化路径都不许点
     cmd = [
-        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", str(DRIVER_PS1),
         "-StfPath", str(stf),
         "-ProcessName", process_name,
@@ -370,7 +370,7 @@ def auto_answer_save_prompt(
     if not AUTOSAVE_PS1.exists():
         raise FileNotFoundError(f"自动保存脚本缺失：{AUTOSAVE_PS1}")
     cmd = [
-        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", str(AUTOSAVE_PS1),
         "-ProcessName", process_name,
     ]

@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from .driver import StepEvent, _parse
-from src.core.env import resource_path
+from src.core.env import powershell_exe, resource_path
 
 logger = logging.getLogger(__name__)
 
@@ -79,7 +79,7 @@ def place_luminaires(
         logger.debug("保存弹窗预检跳过")
 
     cmd = [
-        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", str(LUMINAIRE_PS1),
         "-IesPath", str(ies.resolve()),
         "-ProcessName", process_name,
@@ -199,7 +199,7 @@ def import_luminaire(
         logger.debug("保存弹窗预检跳过")
 
     cmd = [
-        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", str(LUMINAIRE_PS1),
         "-IesPath", str(ies.resolve()),
         "-ProcessName", process_name,
@@ -335,7 +335,7 @@ def replace_luminaires(
         logger.debug("保存弹窗预检跳过")
 
     cmd = [
-        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", str(LUMINAIRE_PS1),
         "-IesPath", (str(ies.resolve()) if ies is not None else ""),
         "-ProcessName", process_name,

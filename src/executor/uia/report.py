@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from .driver import StepEvent, _parse
-from src.core.env import resource_path
+from src.core.env import powershell_exe, resource_path
 
 logger = logging.getLogger(__name__)
 
@@ -210,7 +210,7 @@ def export_report(
     out.parent.mkdir(parents=True, exist_ok=True)
 
     cmd = [
-        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", str(REPORT_PS1),
         "-PdfPath", str(out),
         "-ProcessName", process_name,
