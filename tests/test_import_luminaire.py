@@ -133,6 +133,28 @@ def test_import_step_name_never_claims_verified() -> None:
     assert "verified=no" in t, "回执里必须显式标出未验证"
 
 
+def test_ps1_copies_new_ies_into_the_dialog_folder() -> None:
+    """全新 IES 不在对话框当前目录时，必须复制进去再按名选中。
+
+    2026-11-30 真机：PROBE_NEW_009 放在独立目录，对话框显示另一个目录。
+    旧代码只写文件名框，Open 不生效，回退按名找不到 → target-not-in-dialog。
+    新路线必须：
+    1) 从地址栏读出对话框当前目录（多个 ToolbarWindow32，只有地址栏带路径）；
+    2) 把 IES 复制进去；
+    3) 取消并重开对话框；
+    4) 按文件名选中。
+    这里只看代码里有没有这条链，真机行为归 probe 复核。
+    """
+    t = _src(LUMINAIRE_PS1)
+    assert "function Get-DialogFolder" in t, "没有读对话框目录的入口"
+    assert "ToolbarWindow32" in t, "地址栏是 ToolbarWindow32，不能只靠 UIA 面包屑"
+    assert "function Copy-IesIntoFolder" in t, "没有把 IES 复制进目录的动作"
+    assert "function Select-DialogRow" in t, "没有按文件名选中行的动作"
+    assert "lum-folder" in t and "lum-copy" in t, "复制路线要有独立回执"
+    assert "'route=' + $route" in t, "回执要带路线名"
+    assert "$route = 'folder'" in t, "回执要能标出复制路线"
+
+
 def test_import_action_marks_verified_false() -> None:
     """动作层返回的 data 必须带 verified=False，别让下游误会。"""
     src = (Path(__file__).resolve().parent.parent

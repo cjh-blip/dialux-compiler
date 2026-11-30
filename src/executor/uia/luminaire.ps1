@@ -63,14 +63,24 @@ namespace LU {
     public static extern IntPtr SendMessageTimeoutStr(IntPtr h, int m, IntPtr w, string l, int flags, int ms, out IntPtr res);
     [DllImport("user32.dll", SetLastError=true, EntryPoint="SendMessageTimeoutW")]
     public static extern IntPtr SendMessageTimeout(IntPtr h, int m, IntPtr w, IntPtr l, int flags, int ms, out IntPtr res);
+    // CDM_GETFOLDERPATH needs a writable buffer, not a string. Kept separate so
+    // the existing string/IntPtr overloads stay untouched.
+    [DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")]
+    public static extern IntPtr SendMessageTimeoutBuf(IntPtr h, int m, IntPtr w, StringBuilder l, int flags, int ms, out IntPtr res);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, int m, IntPtr w, IntPtr l);
     public static string Txt(IntPtr h) { StringBuilder b = new StringBuilder(1024); GetWindowText(h, b, 1024); return b.ToString(); }
     public static string Cls(IntPtr h) { StringBuilder b = new StringBuilder(256); GetClassName(h, b, 256); return b.ToString(); }
     public delegate bool EnumProc(IntPtr h, IntPtr lParam);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr parent, EnumProc cb, IntPtr lParam);
     public static List<IntPtr> Tops() {
       List<IntPtr> r = new List<IntPtr>();
       EnumWindows(delegate(IntPtr h, IntPtr lp) { r.Add(h); return true; }, IntPtr.Zero);
+      return r;
+    }
+    public static List<IntPtr> Children(IntPtr parent) {
+      List<IntPtr> r = new List<IntPtr>();
+      EnumChildWindows(parent, delegate(IntPtr h, IntPtr lp) { r.Add(h); return true; }, IntPtr.Zero);
       return r;
     }
   }
@@ -189,6 +199,163 @@ function Find-FileDialog([int]$ownerPid, [int]$ms = 10000) {
   return [IntPtr]::Zero
 }
 
+# ---- file-dialog folder helpers (2026-11-30)
+# Why: a brand-new IES is not in the folder the dialog happens to show, and
+# WM_SETTEXT does not update the shell's internal filename state. The reliable
+# route is to put the file where the dialog is looking, reopen it, and pick the
+# row by name. No text readback is used as a success signal.
+function Get-DialogFolder([IntPtr]$hDlg) {
+  if ($hDlg -eq [IntPtr]::Zero) { return '' }
+  # 1) classic common-dialog message. Some Vista+ dialogs still answer it.
+  try {
+    $sb = New-Object System.Text.StringBuilder 1024
+    $r = [IntPtr]::Zero
+    [void][LU.U]::SendMessageTimeoutBuf($hDlg, 0x0466, [IntPtr]1024, $sb, 0x0002, 3000, [ref]$r)
+    $p = $sb.ToString().Trim()
+    if ($p.Length -gt 0 -and (Test-Path -LiteralPath $p -PathType Container)) { return $p }
+  } catch { }
+  # 2) address bar. The dialog has several ToolbarWindow32 children (navigation,
+  # upper segment, address); GetDlgItem(1001) often returns 0 because the
+  # address toolbar is not a direct child. Scan them all and keep the one whose
+  # window text carries a path: "Address: D:\tmp\...\ies".
+  $cands = @()
+  $hTB = [LU.U]::GetDlgItem($hDlg, 1001)
+  if ($hTB -ne [IntPtr]::Zero) { $cands += $hTB }
+  foreach ($h in [LU.U]::Children($hDlg)) {
+    if ([LU.U]::Cls($h) -eq 'ToolbarWindow32') { $cands += $h }
+  }
+  foreach ($h in $cands) {
+    try {
+      $t = [LU.U]::Txt($h).Trim()
+      if ($t.Length -eq 0) { continue }
+      $m = [regex]::Match($t, '([A-Za-z]:\\.*)$')
+      if (-not $m.Success) { $m = [regex]::Match($t, '(\\\\[^\s].*)$') }
+      if ($m.Success) {
+        $p = $m.Groups[1].Value.Trim()
+        if (Test-Path -LiteralPath $p -PathType Container) { return $p }
+      }
+    } catch { }
+  }
+  return ''
+}
+
+function Copy-IesIntoFolder([string]$src, [string]$folder, [string]$name) {
+  try {
+    $dest = Join-Path $folder $name
+    if (Test-Path -LiteralPath $dest) {
+      $a = (Get-FileHash -LiteralPath $src -Algorithm SHA256).Hash
+      $b = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash
+      if ($a -eq $b) { return $name }
+      $base = [IO.Path]::GetFileNameWithoutExtension($name)
+      $ext = [IO.Path]::GetExtension($name)
+      for ($i = 1; $i -le 20; $i++) {
+        $cand = $base + '__probe' + $i + $ext
+        $p = Join-Path $folder $cand
+        if (-not (Test-Path -LiteralPath $p)) {
+          Copy-Item -LiteralPath $src -Destination $p -ErrorAction Stop
+          return $cand
+        }
+      }
+      return ''
+    }
+    Copy-Item -LiteralPath $src -Destination $dest -ErrorAction Stop
+    return $name
+  } catch { return '' }
+}
+
+function Select-DialogRow([IntPtr]$hDlg, [string]$name) {
+  if ($hDlg -eq [IntPtr]::Zero -or -not [LU.U]::IsWindowVisible($hDlg)) { return $false }
+  try {
+    $dlg = [System.Windows.Automation.AutomationElement]::FromHandle($hDlg)
+    $nc = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::NameProperty, $name)
+    # A short retry: the list may still be enumerating right after the dialog
+    # opens. Bounded attempts, not a hot loop.
+    $it = $null
+    for ($try = 0; $try -lt 3 -and $it -eq $null; $try++) {
+      $it = $dlg.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $nc)
+      if ($it -eq $null) { Start-Sleep -Milliseconds 700 }
+    }
+    if ($it -eq $null) {
+      $lc = New-Object System.Windows.Automation.PropertyCondition(
+          [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+          [System.Windows.Automation.ControlType]::ListItem)
+      $items = $dlg.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lc)
+      for ($i = 0; $i -lt $items.Count; $i++) {
+        $nm = ''
+        try { $nm = [string]$items.Item($i).Current.Name } catch { }
+        if ($nm -ieq $name) { $it = $items.Item($i); break }
+      }
+    }
+    if ($it -eq $null) { return $false }
+    $it.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+    Start-Sleep -Milliseconds 300
+    $it.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+    return $true
+  } catch { return $false }
+}
+
+function Open-ImportDialog {
+  Close-Popups
+  Cancel-FileDialogs
+  Emit 'lum-clean' 'ok' 'popups cleared'
+  $f = ById 'File'
+  if ($f -eq $null) { Emit 'lum-import' 'fail' 'file-menu-missing'; return [IntPtr]::Zero }
+  try { $f.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse() } catch { }
+  Start-Sleep -Milliseconds 200
+  try { $f.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand() } catch {
+    Emit 'lum-import' 'fail' 'file-menu-expand-failed'; return [IntPtr]::Zero
+  }
+  Start-Sleep -Milliseconds 400
+  $imp = ById 'Import' 6000
+  if ($imp -eq $null) { Emit 'lum-import' 'fail' 'import-menu-missing'; return [IntPtr]::Zero }
+  try { $imp.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand() } catch { }
+  Start-Sleep -Milliseconds 400
+  $il = ById 'ImportLuminaire' 4000
+  if ($il -eq $null) { Emit 'lum-import' 'fail' 'import-luminaire-missing'; return [IntPtr]::Zero }
+  try { $il.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch {
+    Emit 'lum-import' 'fail' 'import-luminaire-invoke-failed'; return [IntPtr]::Zero
+  }
+  $h = Find-FileDialog $proc.Id 15000
+  Emit 'lum-dlg' 'ok' ('hwnd=' + $h)
+  return $h
+}
+
+function Invoke-PathRoute([IntPtr]$hDlg, [string]$full) {
+  # Last resort only. WM_SETTEXT renders the path but the shell may keep its own
+  # empty filename state, so this route is judged by the wizard that follows,
+  # never by a text readback.
+  if ($hDlg -eq [IntPtr]::Zero) { return $false }
+  $hCombo = [LU.U]::GetDlgItem($hDlg, 1148)
+  $hEdit = [IntPtr]::Zero
+  if ($hCombo -ne [IntPtr]::Zero) {
+    $hInner = [LU.U]::FindWindowEx($hCombo, [IntPtr]::Zero, 'ComboBox', [NullString]::Value)
+    if ($hInner -ne [IntPtr]::Zero) {
+      $hEdit = [LU.U]::FindWindowEx($hInner, [IntPtr]::Zero, 'Edit', [NullString]::Value)
+    }
+    if ($hEdit -eq [IntPtr]::Zero) {
+      $hEdit = [LU.U]::FindWindowEx($hCombo, [IntPtr]::Zero, 'Edit', [NullString]::Value)
+    }
+  }
+  if ($hEdit -eq [IntPtr]::Zero) { return $false }
+  try {
+    $res = [IntPtr]::Zero
+    [void][LU.U]::SendMessageTimeoutStr($hEdit, 0x000C, [IntPtr]::Zero, $full, 0x0002, 3000, [ref]$res)
+    Start-Sleep -Milliseconds 600
+  } catch { return $false }
+  Emit 'lum-typed' 'ok' 'typed=true'
+  $hOpen = [LU.U]::GetDlgItem($hDlg, 1)
+  if ($hOpen -eq [IntPtr]::Zero) { return $false }
+  [void][LU.U]::PostMessage($hOpen, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+  Start-Sleep -Milliseconds 1500
+  if ([LU.U]::IsWindowVisible($hDlg)) {
+    $r3 = [IntPtr]::Zero
+    [void][LU.U]::SendMessageTimeout($hOpen, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero, 0x0002, 12000, [ref]$r3)
+  }
+  Emit 'lum-open' 'ok' 'open clicked'
+  return $true
+}
+
 # ---- readback helpers for the filename field (added 2026-10-20, review round)
 # A read only counts when the returned text CARRIES $full: a stale non-empty
 # read must not be mistaken for a landing, and a path found twice is the
@@ -238,109 +405,87 @@ if (-not (Test-Path -LiteralPath $IesPath)) { Emit 'lum-import' 'fail' 'ies-miss
 $target = Split-Path -Leaf $IesPath
 
 # ---------------------------------------------------------------- 1) import IES
-Close-Popups
-Cancel-FileDialogs
-Emit 'lum-clean' 'ok' 'popups cleared'
 $full = (Resolve-Path -LiteralPath $IesPath).Path
-$f = ById 'File'
-if ($f -eq $null) { Emit 'lum-import' 'fail' 'file-menu-missing'; exit 1 }
-try { $f.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse() } catch { }
-Start-Sleep -Milliseconds 200
-$f.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-Start-Sleep -Milliseconds 400
-$imp = ById 'Import' 6000
-if ($imp -eq $null) { Emit 'lum-import' 'fail' 'import-menu-missing'; exit 1 }
-$imp.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
-Start-Sleep -Milliseconds 400
-$il = ById 'ImportLuminaire' 4000
-if ($il -eq $null) { Emit 'lum-import' 'fail' 'import-luminaire-missing'; exit 1 }
-$il.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-$hDlg = Find-FileDialog $proc.Id 15000
-Emit 'lum-dlg' 'ok' ('hwnd=' + $hDlg)
+$hDlg = Open-ImportDialog
 if ($hDlg -eq [IntPtr]::Zero) { Emit 'lum-import' 'fail' 'file-dialog-not-found'; exit 1 }
-Start-Sleep -Milliseconds 3000
+Start-Sleep -Milliseconds 2500
 
-# --- type the absolute path, then judge by the OUTCOME ---------------------
-# 2026-11-26, measured with a screenshot: WM_SETTEXT on Edit(1148) DOES put
-# "D:/.../PROBE_NEW_004.IES" into the file-name field and it renders -- but
-# GetWindowText on that edit returns EMPTY (the shell hosts it in XAML), and so
-# does the UIA read. The old code took that empty read as "paste failed" and fell
-# back to picking the row by name, which only works when the file already sits in
-# the folder the dialog shows. Consequence: a brand-new IES died with
-# 'target-not-in-dialog' while its path was visibly sitting in the box.
-# So: write the path, click Open, and judge by what evo does next -- it either
-# raises the import wizard (FinishPage) or it does not. Readback proves nothing.
-$hCombo = [LU.U]::GetDlgItem($hDlg, 1148)
-$hEdit = [IntPtr]::Zero
-if ($hCombo -ne [IntPtr]::Zero) {
-  $hInner = [LU.U]::FindWindowEx($hCombo, [IntPtr]::Zero, 'ComboBox', [NullString]::Value)
-  if ($hInner -ne [IntPtr]::Zero) {
-    $hEdit = [LU.U]::FindWindowEx($hInner, [IntPtr]::Zero, 'Edit', [NullString]::Value)
-  }
-  if ($hEdit -eq [IntPtr]::Zero) {
-    $hEdit = [LU.U]::FindWindowEx($hCombo, [IntPtr]::Zero, 'Edit', [NullString]::Value)
-  }
-}
-$typed = $false
-if ($hEdit -ne [IntPtr]::Zero) {
-  try {
-    $res = [IntPtr]::Zero
-    [void][LU.U]::SendMessageTimeoutStr($hEdit, 0x000C, [IntPtr]::Zero, $full, 0x0002, 3000, [ref]$res)   # WM_SETTEXT
-    Start-Sleep -Milliseconds 600
-    $typed = $true
-  } catch { }
+# --- choose the file by putting it where the dialog is looking -------------
+# Measured 2026-11-26: WM_SETTEXT renders the path but the shell's internal
+# filename state can stay empty; clicking Open then does nothing. So the primary
+# route is: read the dialog's current folder, copy the IES in, reopen, pick the
+# row by name. Text write is only the last resort.
+$invoked = $false
+$route = ''
+
+if (Select-DialogRow $hDlg $target) {
+  $invoked = $true
+  $route = 'direct'
+  Emit 'lum-pick' 'ok' ('row=' + $target)
 }
 
-$hOpen = [LU.U]::GetDlgItem($hDlg, 1)
-if ($hOpen -eq [IntPtr]::Zero) {
+if (-not $invoked) {
+  $folder = Get-DialogFolder $hDlg
+  if ($folder.Length -gt 0) {
+    Emit 'lum-folder' 'ok' $folder
+    $copyName = Copy-IesIntoFolder $full $folder $target
+    if ($copyName.Length -gt 0) {
+      Emit 'lum-copy' 'ok' ('name=' + $copyName)
+      $target = $copyName
+      Cancel-FileDialogs
+      $hDlg = Open-ImportDialog
+      if ($hDlg -ne [IntPtr]::Zero) {
+        Start-Sleep -Milliseconds 2500
+        if (Select-DialogRow $hDlg $target) {
+          $invoked = $true
+          $route = 'folder'
+          Emit 'lum-pick' 'ok' ('row=' + $target)
+        } else {
+          Emit 'lum-pick' 'fail' 'row-missing-after-copy'
+        }
+      }
+    } else {
+      Emit 'lum-copy' 'fail' 'copy-failed'
+    }
+  } else {
+    Emit 'lum-folder' 'fail' 'folder-unreadable'
+  }
+}
+
+if (-not $invoked -and $hDlg -ne [IntPtr]::Zero -and [LU.U]::IsWindowVisible($hDlg)) {
+  if (Invoke-PathRoute $hDlg $full) {
+    $invoked = $true
+    $route = 'path'
+  }
+}
+
+Emit 'lum-wait' 'ok' ('route=' + $route)
+# Two spaced checks instead of a tight loop: evo parses the photometry here and
+# a UIA call made while its UI thread is busy can block for minutes.
+Start-Sleep -Milliseconds 6000
+if ((ById 'FinishPage' 2000) -eq $null) {
+  Start-Sleep -Milliseconds 5000
+  [void](ById 'FinishPage' 2000)
+}
+
+# Last row attempt if no wizard appeared and a dialog is still up.
+if ((ById 'FinishPage' 400) -eq $null -and $hDlg -ne [IntPtr]::Zero -and [LU.U]::IsWindowVisible($hDlg)) {
+  if (Select-DialogRow $hDlg $target) {
+    $invoked = $true
+    $route = 'late-pick'
+    [void](ById 'FinishPage' 4000)
+  }
+}
+$wizNow = (ById 'FinishPage' 400)
+if ($wizNow -eq $null -and $hDlg -ne [IntPtr]::Zero -and [LU.U]::IsWindowVisible($hDlg)) {
   Cancel-FileDialogs
-  Emit 'lum-import' 'fail' 'open-button-not-found'
+  Emit 'lum-import' 'fail' ('target-not-in-dialog:' + $target)
   exit 1
 }
-
-if ($typed) {
-  Emit 'lum-typed' 'ok' ('typed=' + $typed)
-  # PostMessage, not SendMessage: BM_CLICK has to be queued. The synchronous form
-  # blocks for as long as the dialog thread is busy, and its timeout variant
-  # reports failure by DROPPING the click -- measured 2026-11-26: Open never
-  # fired, no wizard appeared, and the fallback then hung inside one UIA call.
-  [void][LU.U]::PostMessage($hOpen, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)   # BM_CLICK = Open
-  Start-Sleep -Milliseconds 1500
-  if ([LU.U]::IsWindowVisible($hDlg)) {
-    # Still up: the queued click did not take. Force it synchronously, bounded so
-    # a busy dialog cannot hang us.
-    $r3 = [IntPtr]::Zero
-    [void][LU.U]::SendMessageTimeout($hOpen, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero, 0x0002, 12000, [ref]$r3)
-  }
-  Emit 'lum-open' 'ok' 'open clicked' 
-
-  # Two spaced checks instead of a tight loop: evo parses the photometry here, and
-  # a UIA call made while its UI thread is busy can block for minutes.
-  Start-Sleep -Milliseconds 6000
-  if ((ById 'FinishPage' 2000) -eq $null) {
-    Start-Sleep -Milliseconds 5000
-    [void](ById 'FinishPage' 2000)
-  }
-}
-
-Emit 'lum-wait' 'ok' 'wizard poll done'
-# Fallback: the path route raised no wizard. Pick the row by name -- this works
-# exactly when the file is already inside the folder the dialog is showing.
-if ((ById 'FinishPage' 400) -eq $null) {
-  $dlg = [System.Windows.Automation.AutomationElement]::FromHandle($hDlg)
-  $nc = New-Object System.Windows.Automation.PropertyCondition(
-      [System.Windows.Automation.AutomationElement]::NameProperty, $target)
-  # ONE attempt: a loop cannot enforce a timeout around a blocking UIA call.
-  # Measured 2026-11-26: a single FindFirst sat for 121 s and ignored the clock.
-  $it = $dlg.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $nc)
-  if ($it -eq $null) {
-    Cancel-FileDialogs
-    Emit 'lum-import' 'fail' ('target-not-in-dialog:' + $target)
-    exit 1
-  }
-  $it.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
-  Start-Sleep -Milliseconds 400
-  $it.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+if (-not $invoked -and $wizNow -eq $null) {
+  Cancel-FileDialogs
+  Emit 'lum-import' 'fail' ('target-not-in-dialog:' + $target)
+  exit 1
 }
 
 # BM_CLICK performs the load but never destroys the window (measured): close a
@@ -459,7 +604,7 @@ if ($Mode -eq 'import') {
   # So the step name says what is actually known: the import was requested.
   # Callers must verify by using the product (selecting it in the catalog), and
   # that verification is exactly what place_luminaire_at does before placing.
-  Emit 'lum-import-requested' 'ok' ('ies=' + (Split-Path -Leaf $IesPath) + ' wizard=' + $(if ($closed) { 'closed' } else { 'still-open' }) + ' verified=no')
+  Emit 'lum-import-requested' 'ok' ('ies=' + $target + ' wizard=' + $(if ($closed) { 'closed' } else { 'still-open' }) + ' verified=no')
   exit 0
 }
 
