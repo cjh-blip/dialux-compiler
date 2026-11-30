@@ -5,7 +5,7 @@ import logging
 import subprocess
 from typing import List, Optional
 
-from src.core.env import resource_path
+from src.core.env import powershell_exe, resource_path
 
 from .driver import StepEvent, _parse
 
@@ -36,7 +36,7 @@ def place_furniture(
     _validate_furniture(furniture)
     bbox = [float(value) for value in furniture["bbox"]]
     cmd = [
-        "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
+        powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", str(FURNITURE_PS1),
         "-Name", _ascii_name(furniture["id"]),
         "-Width", str(bbox[2] - bbox[0]),
