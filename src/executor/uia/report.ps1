@@ -1370,6 +1370,43 @@ if ($printBtn -eq 0) {
     $hitRepX = 0
     $hitExp = $null
     $hitExpX = 0
+    # ---- MODE TAB FAST PATH (2026-12-01) ---------------------------------
+    # The four mode tabs carry EMPTY AutomationId and technical Names
+    # ('Dial.Dialux.InteractionModes.ExportMode' / '...Output.OutputMode').
+    # Their visible labels (the report/export words) are Text children inside
+    # them, so FromPoint at the row's mid-Y returns the TabItem -- whose Name
+    # has no Chinese at all -- and the word scan below never fires. Measured on
+    # evo 14.1: the report label sits at x=627 inside OutputMode (589..658) and
+    # the export label at x=556 inside ExportMode (518..587).
+    # Pick the tab by its MODE NAME first; the word scan stays as fallback for
+    # builds whose tab names differ.
+    $modeTabs = $null
+    try {
+        $tabCond = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::TabItem)
+        $modeTabs = $main.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond)
+    } catch { }
+    if ($modeTabs -ne $null) {
+        for ($ti = 0; $ti -lt $modeTabs.Count; $ti++) {
+            $te = $modeTabs.Item($ti)
+            $tnm = ''
+            $trc = $null
+            try { $tnm = [string]$te.Current.Name } catch { continue }
+            if ($tnm -eq '') { continue }
+            try { $trc = $te.Current.BoundingRectangle } catch { }
+            if ($trc -eq $null -or $trc.Top -gt 130 -or $trc.Width -le 0) { continue }
+            $tx = [int]($trc.Left + $trc.Width / 2)
+            # Output mode is where printing lives; Export is the other tab.
+            if ($hitRep -eq $null -and $tnm.IndexOf('OutputMode') -ge 0) {
+                $hitRep = $te; $hitRepX = $tx; $hitWord = 'report-tab'
+            }
+            if ($hitExp -eq $null -and $tnm.IndexOf('ExportMode') -ge 0) {
+                $hitExp = $te; $hitExpX = $tx
+            }
+            if ($hitRep -ne $null -and $hitExp -ne $null) { break }
+        }
+    }
     for ($sx = $scanX0; $sx -le $scanX1; $sx += 8) {
         $el4 = $null
         try { $el4 = [System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point($sx, $midY))) } catch { }
@@ -1828,6 +1865,12 @@ if ($printerOk) {
     [RP.U]::WMark('print-click')
     $hPrint = [RP.U]::GetDlgItem($hDlg1, 1)          # measured: print button = GetDlgItem(1)
     if ($hPrint -eq [IntPtr]::Zero) { Fail 'report-printer' 'print-button-not-found' }
+    # ---- BM_CLICK: unchanged on purpose --------------------------------
+    # Tried PostMessage here on 2026-12-01 while chasing gate-save-appear;
+    # the timeout did NOT move (still ~45 s heartbeat gap), so the click was
+    # not the blocker and the action message goes back to plain SendMessage.
+    # tests/test_e2_ps1_contracts.py pins this: read messages use SafeSend,
+    # action messages stay byte-identical.
     [void][RP.U]::SendMessage($hPrint, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)   # BM_CLICK
     [RP.U]::WMark('gate-printdlg-close')
     $gsw = [Diagnostics.Stopwatch]::StartNew()
@@ -2000,6 +2043,13 @@ $sw = [Diagnostics.Stopwatch]::StartNew()
 $lastSize = -1
 $stable = 0
 while ($sw.ElapsedMilliseconds -lt $WaitTimeoutMs) {
+    # The print job is flushed by the spooler, so this loop can legitimately
+    # sit here for a while. It used to emit NO heartbeat, and the python side
+    # watchdog reads a 45 s silent gap as a hang: measured 2026-12-01, every
+    # run died as printer-step-hang-timeout stage=gate-save-appear while the
+    # script was simply waiting for the file. Mark each turn so "still
+    # waiting" never looks like "stuck".
+    [RP.U]::WMark('gate-file-wait')
     if (Test-Path -LiteralPath $PdfPath) {
         $sz = (Get-Item -LiteralPath $PdfPath).Length
         if ($sz -gt 0 -and $sz -eq $lastSize) { $stable++ } else { $stable = 0 }
