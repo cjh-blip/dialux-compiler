@@ -2007,23 +2007,55 @@ if ($hEditS -eq [IntPtr]::Zero -and $combo -ne [IntPtr]::Zero) {
     }
 }
 $fillH = if ($hEditS -ne [IntPtr]::Zero) { $hEditS } else { $combo }
-$fillVia = 'clipboard'
-$oldClip = $null
-$clipOk = $false
-try { $oldClip = Get-Clipboard -Raw; $clipOk = $true } catch { }
+$fillVia = 'none'
+
+# ---- fill strategy, in order of "actually renders" (2026-12-01) ----------
+# Measured split: the same exporter produced the PDF twice from a plain shell
+# and zero times from the host process (/api/real/readout), where Get-Clipboard
+# is unavailable -- the clipboard leg threw, the old code fell straight to
+# SetWindowText, and this dialog's own comment already says why that cannot
+# work ("SetWindowText there reads back but never renders and BM_CLICK then
+# does nothing"). So: UIA ValuePattern first, clipboard second, SetWindowText
+# last, and every leg VERIFIES the readback before claiming success.
+$edEl2 = $null
 try {
-    Set-Clipboard -Value $PdfPath
-    [void][RP.U]::SendMessage($fillH, 0x0302, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_PASTE
-    if ($hEditS -ne [IntPtr]::Zero -and $fillH -ne $hEditS) {
-        [void][RP.U]::SendMessage($hEditS, 0x0302, [IntPtr]::Zero, [IntPtr]::Zero)
+    if ($hEditS -ne [IntPtr]::Zero) {
+        $edEl2 = [System.Windows.Automation.AutomationElement]::FromHandle($hEditS)
     }
-    Start-Sleep -Milliseconds 300
-} catch { $fillVia = 'settext' }
-if ($clipOk) { try { Set-Clipboard -Value $oldClip } catch { } }   # restore the user's clipboard
-$sb = New-Object System.Text.StringBuilder 1024
-[void][RP.U]::GetWindowText($fillH, $sb, 1024)
-if ($sb.ToString().Trim().Length -eq 0) {
-    # fallback: legacy double-layer write (right on some builds)
+} catch { }
+if ($edEl2 -ne $null) {
+    try {
+        $vp = $edEl2.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $vp.SetValue($PdfPath)
+        Start-Sleep -Milliseconds 250
+        $got = ''
+        try { $got = [string]$vp.Current.Value } catch { }
+        if ($got.Trim() -eq $PdfPath.Trim()) { $fillVia = 'uia-value' }
+    } catch { }
+}
+
+if ($fillVia -eq 'none') {
+    $oldClip = $null
+    $clipOk = $false
+    try { $oldClip = Get-Clipboard -Raw; $clipOk = $true } catch { }
+    if ($clipOk) {
+        try {
+            Set-Clipboard -Value $PdfPath
+            [void][RP.U]::SendMessage($fillH, 0x0302, [IntPtr]::Zero, [IntPtr]::Zero)   # WM_PASTE
+            if ($hEditS -ne [IntPtr]::Zero -and $fillH -ne $hEditS) {
+                [void][RP.U]::SendMessage($hEditS, 0x0302, [IntPtr]::Zero, [IntPtr]::Zero)
+            }
+            Start-Sleep -Milliseconds 300
+        } catch { }
+        try { Set-Clipboard -Value $oldClip } catch { }   # restore the user's clipboard
+        $sb1 = New-Object System.Text.StringBuilder 1024
+        [void][RP.U]::GetWindowText($fillH, $sb1, 1024)
+        if ($sb1.ToString().Trim().Length -gt 0) { $fillVia = 'clipboard' }
+    }
+}
+
+if ($fillVia -eq 'none') {
+    # last resort: legacy double-layer write (right on some builds, but see above)
     [void][RP.U]::SetWindowText($fillH, $PdfPath)
     Start-Sleep -Milliseconds 400
     $sb2 = New-Object System.Text.StringBuilder 1024
@@ -2036,6 +2068,19 @@ if ($SaveButtonId -ne '') { $saveBtn = [RP.U]::GetDlgItem($hSave, [int]$SaveButt
 else { $saveBtn = [RP.U]::GetDlgItem($hSave, 1) }    # measured: save = GetDlgItem(1)
 if ($saveBtn -eq [IntPtr]::Zero) { Fail 'report-save' 'save-button-not-found' }
 [void][RP.U]::SendMessage($saveBtn, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)  # BM_CLICK
+
+# The dialog closes as soon as Save is accepted. If it is still up, the name
+# did not land (or an overwrite prompt is waiting) -- say that in 10 s instead
+# of waiting the whole file budget and reporting pdf-not-produced, which sends
+# the next person looking at the spooler.
+$closeSw = [Diagnostics.Stopwatch]::StartNew()
+while ($closeSw.ElapsedMilliseconds -lt 10000 -and [RP.U]::IsWindowVisible($hSave)) {
+    [RP.U]::WMark('gate-save-close')
+    Start-Sleep -Milliseconds 200
+}
+if ([RP.U]::IsWindowVisible($hSave)) {
+    Fail 'report-save' ("save-dialog-still-open via={0} hop={1}" -f $fillVia, $saveHop)
+}
 Emit 'report-save' 'ok' ("via={0} hop={1} path={2}" -f $fillVia, $saveHop, $PdfPath)
 
 # ------------------------------------------------------- 4) wait for the file
