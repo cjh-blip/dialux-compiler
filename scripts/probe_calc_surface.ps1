@@ -85,7 +85,7 @@ function DismissYes($w) {
     }
     return $false
 }
-function ClickCanvas($w) {
+function ClickCanvas($w, [double]$fx = 0.62, [double]$fy = 0.55) {
     # Rule: re-sample foreground right before clicking; refuse if not DIALux.
     [void][CSU]::ShowWindow($w.Current.NativeWindowHandle, 3)
     Start-Sleep -Milliseconds 400
@@ -96,8 +96,8 @@ function ClickCanvas($w) {
     [void][CSU]::GetWindowThreadProcessId($fg, [ref]$fpid)
     if ($fpid -ne $p.Id) { Write-Output "  ABORT foreground-not-dialux"; return $false }
     $rb = $w.Current.BoundingRectangle
-    $tx = [int]($rb.X + $rb.Width * 0.62)
-    $ty = [int]($rb.Y + $rb.Height * 0.55)
+    $tx = [int]($rb.X + $rb.Width * $fx)
+    $ty = [int]($rb.Y + $rb.Height * $fy)
     [void][CSU]::SetCursorPos($tx, $ty)
     Start-Sleep -Milliseconds 250
     [CSU]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
@@ -133,30 +133,106 @@ Start-Sleep -Milliseconds 800
 Write-Output "type=surface selected"
 
 # 3) build one surface per row
+#
+# Two things learned the hard way on 2026-12-07 (3 built, only 1 landed):
+#   1. the object type ListItem must be re-selected before EVERY placement --
+#      after the first object DIALux no longer guarantees the type is armed;
+#   2. the canvas click must move. Clicking where surface 1 just sits only
+#      SELECTS it, so the following writes move surface 1 instead of creating 2.
+# So: re-arm, click a DIFFERENT spot, then prove a NEW object appeared by
+# reading ObjectName before writing anything. No proof -> no write.
 $tables = @(
-    @{ n = "T-A"; x = 2.0; y = 3.5; sx = 3.0; sy = 1.6 },
-    @{ n = "T-B"; x = 6.5; y = 3.5; sx = 3.0; sy = 1.6 },
-    @{ n = "T-C"; x = 2.0; y = 6.2; sx = 3.0; sy = 1.6 }
+    @{ n = "T-A"; x = 2.0; y = 3.5; sx = 3.0; sy = 1.6; fx = 0.62; fy = 0.50 },
+    @{ n = "T-B"; x = 6.5; y = 3.5; sx = 3.0; sy = 1.6; fx = 0.74; fy = 0.56 },
+    @{ n = "T-C"; x = 2.0; y = 6.2; sx = 3.0; sy = 1.6; fx = 0.52; fy = 0.62 }
 )
+$built = @()
+$okAll = $true
+
+function ArmSurfaceType($w) {
+    $tb = ByNameClass $w $NM_CALC_TOOL "TextBlock"
+    if (-not $tb) { Write-Output "  rearm: calc-tool-tab-missing"; return $false }
+    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+    $tab = $walker.GetParent($walker.GetParent($tb))
+    try { $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+    catch { Write-Output "  rearm: tab-select-failed"; return $false }
+    Start-Sleep -Milliseconds 1500
+    $liCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::ListItem)
+    $lis = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $liCond)
+    for ($i = 0; $i -lt $lis.Count; $i++) {
+        $li = $lis.Item($i)
+        try {
+            if ([string]$li.Current.Name -eq $NM_SURFACE) {
+                $li.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
+                Start-Sleep -Milliseconds 700
+                return $true
+            }
+        } catch {}
+    }
+    Write-Output "  rearm: surface-type-item-not-found"
+    return $false
+}
+
+function ValueClose($w, [string]$id, [double]$want) {
+    $got = ReadVal $w $id
+    $num = 0.0
+    if (-not [double]::TryParse([string]$got, [ref]$num)) { return $false }
+    return ([math]::Abs($num - $want) -le 0.001)
+}
+
 foreach ($t in $tables) {
     Write-Output ("=== build " + $t.n)
-    $place = ById $win "aid_NewPointCalculationObject"
-    if (-not $place) { Write-Output "FAIL place-button-missing"; break }
-    try { $place.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
-    catch { Write-Output "  invoke-failed" }
-    Start-Sleep -Milliseconds 1200
-    if (-not (ClickCanvas $win)) { break }
-    Start-Sleep -Milliseconds 1500
-    [void](DismissYes $win)
-    Start-Sleep -Milliseconds 800
-    SetVal $win "Positioning_X" ("{0:F3}" -f $t.x)
-    SetVal $win "Positioning_Y" ("{0:F3}" -f $t.y)
-    SetVal $win "Size_X"        ("{0:F3}" -f $t.sx)
-    SetVal $win "Size_Y"        ("{0:F3}" -f $t.sy)
-    SetVal $win "ObjectName"    $t.n
-    $kick = ById $win "ObjectDescription"
-    if ($kick) { try { $kick.SetFocus() } catch {} }
-    Start-Sleep -Milliseconds 900
-    Write-Output ("  readback name=" + (ReadVal $win "ObjectName") + " X=" + (ReadVal $win "Positioning_X") + " Y=" + (ReadVal $win "Positioning_Y") + " SX=" + (ReadVal $win "Size_X") + " SY=" + (ReadVal $win "Size_Y"))
+    $created = $false
+    foreach ($attempt in 1..2) {
+        if (-not (ArmSurfaceType $win)) { break }
+        $place = ById $win "aid_NewPointCalculationObject"
+        if (-not $place) { Write-Output "FAIL place-button-missing"; break }
+        try { $place.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+        catch { Write-Output "  invoke-failed" }
+        Start-Sleep -Milliseconds 1200
+        $fx = $t.fx + (0.04 * ($attempt - 1))
+        $fy = $t.fy - (0.05 * ($attempt - 1))
+        if (-not (ClickCanvas $win $fx $fy)) { break }
+        Start-Sleep -Milliseconds 1700
+        [void](DismissYes $win)
+        Start-Sleep -Milliseconds 900
+        $objBefore = ReadVal $win "ObjectName"
+        $isNew = ($objBefore -ne "MISSING") -and ($objBefore -ne "") -and ($built -notcontains $objBefore)
+        Write-Output ("  attempt=" + $attempt + " obj=" + $objBefore + " new=" + $isNew)
+        if (-not $isNew) { continue }
+
+        SetVal $win "Positioning_X" ("{0:F3}" -f $t.x)
+        SetVal $win "Positioning_Y" ("{0:F3}" -f $t.y)
+        SetVal $win "Size_X"        ("{0:F3}" -f $t.sx)
+        SetVal $win "Size_Y"        ("{0:F3}" -f $t.sy)
+        SetVal $win "ObjectName"    $t.n
+        $kick = ById $win "ObjectDescription"
+        if ($kick) { try { $kick.SetFocus() } catch {} }
+        Start-Sleep -Milliseconds 900
+
+        $okRb = (ValueClose $win "Positioning_X" $t.x) -and
+                (ValueClose $win "Positioning_Y" $t.y) -and
+                (ValueClose $win "Size_X" $t.sx) -and
+                (ValueClose $win "Size_Y" $t.sy)
+        $built += $t.n
+        Write-Output ("  readback name=" + (ReadVal $win "ObjectName") +
+                      " X=" + (ReadVal $win "Positioning_X") +
+                      " Y=" + (ReadVal $win "Positioning_Y") +
+                      " SX=" + (ReadVal $win "Size_X") +
+                      " SY=" + (ReadVal $win "Size_Y"))
+        Write-Output ("  OBJ " + $t.n + " created=true readback_ok=" + $okRb)
+        if (-not $okRb) { $okAll = $false }
+        $created = $true
+        break
+    }
+    if (-not $created) {
+        $okAll = $false
+        Write-Output ("  OBJ " + $t.n + " created=false")
+        Write-Output "FAIL batch-surface-creation"
+        break
+    }
 }
+Write-Output ("SUMMARY built=" + $built.Count + "/" + $tables.Count + " ok=" + $okAll)
 Write-Output "done (project NOT saved)"
