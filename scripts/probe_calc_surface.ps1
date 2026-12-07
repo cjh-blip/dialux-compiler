@@ -1,4 +1,4 @@
-# probe_calc_surface.ps1 -- 2026-12-07 verified: build calculation surfaces on a DIALux room.
+﻿# probe_calc_surface.ps1 -- 2026-12-07 verified: build calculation surfaces on a DIALux room.
 #
 # WHY: "one table = one calculation surface" was believed impossible because the
 # SOP said there is no coordinate input. That was wrong: you must click the canvas
@@ -10,11 +10,13 @@
 # PURE-ASCII RULE: every Chinese element name is built from char codes at runtime.
 # PS 5.1 reads a BOM-less .ps1 as GBK; raw CJK in comments/strings breaks braces.
 
+param([switch]$Save)
 $ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 Add-Type @"
 using System;
+using System.Text;
 using System.Runtime.InteropServices;
 public class CSU {
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -23,8 +25,51 @@ public class CSU {
     [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr h, StringBuilder s, int n);
+    public delegate bool EnumProc(IntPtr h, IntPtr l);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc cb, IntPtr l);
 }
 "@
+
+# Find the real main window by TITLE, not by UIA tree shape.
+# UIA reports only a 160x28 stub for this pid on some launches (2026-12-07 15:06:
+# largest child had an empty name, every ById call then failed), while EnumWindows
+# sees "…room_probe.evo* - DIALux evo 14.1  (64-Bit)" just fine. So: EnumWindows
+# first, AutomationElement.FromHandle second, largest-area UIA child only as a
+# last resort.
+function GetMainWindow([int]$targetPid) {
+    $script:hit = [IntPtr]::Zero
+    $cb = [CSU+EnumProc]{
+        param($h, $l)
+        $wp = 0
+        [void][CSU]::GetWindowThreadProcessId($h, [ref]$wp)
+        if ($wp -eq $targetPid -and [CSU]::IsWindowVisible($h)) {
+            $sb = New-Object System.Text.StringBuilder 512
+            [void][CSU]::GetWindowTextW($h, $sb, 512)
+            if ($sb.ToString() -like "*DIALux evo*") { $script:hit = $h; return $false }
+        }
+        return $true
+    }
+    [void][CSU]::EnumWindows($cb, [IntPtr]::Zero)
+    if ($script:hit -ne [IntPtr]::Zero) {
+        try { return [System.Windows.Automation.AutomationElement]::FromHandle($script:hit) }
+        catch { Write-Output ("  FromHandle failed: " + $_.Exception.Message) }
+    }
+    $rootEl = [System.Windows.Automation.AutomationElement]::RootElement
+    $pc2 = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $targetPid)
+    $cands2 = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Children, $pc2)
+    $best = $null; $area = -1
+    foreach ($c in $cands2) {
+        try {
+            $r = $c.Current.BoundingRectangle
+            $a = [double]$r.Width * [double]$r.Height
+            if ($a -gt $area) { $area = $a; $best = $c }
+        } catch { }
+    }
+    return $best
+}
 
 # ---- Chinese names as char codes (keep file pure ASCII) ----
 $NM_CALC_TOOL  = -join ([char[]]@(0x8BA1, 0x7B97, 0x5143, 0x4EF6))              # calc element
@@ -34,11 +79,12 @@ $NM_CALC_START = -join ([char[]]@(0x8BA1, 0x7B97))                              
 
 $p = Get-Process -Name "DIALux_x64" -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $p) { Write-Output "FAIL no-dialux-process"; exit 1 }
-$root = [System.Windows.Automation.AutomationElement]::RootElement
-$c0 = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
-$win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $c0)
-if (-not $win) { Write-Output "FAIL no-main-window"; exit 1 }
-Write-Output ("window=" + $win.Current.Name)
+$win = GetMainWindow $p.Id
+if ($win -eq $null) { Write-Output "FAIL no-main-window"; exit 1 }
+$winName = ""
+try { $winName = [string]$win.Current.Name } catch { }
+Write-Output ("window=" + $winName)
+if ([string]::IsNullOrEmpty($winName)) { Write-Output "FAIL main-window-has-no-name"; exit 1 }
 
 function ById($w, $id) {
     return $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
@@ -142,9 +188,9 @@ Write-Output "type=surface selected"
 # So: re-arm, click a DIFFERENT spot, then prove a NEW object appeared by
 # reading ObjectName before writing anything. No proof -> no write.
 $tables = @(
-    @{ n = "T-A"; x = 2.0; y = 3.5; sx = 3.0; sy = 1.6; fx = 0.62; fy = 0.50 },
-    @{ n = "T-B"; x = 6.5; y = 3.5; sx = 3.0; sy = 1.6; fx = 0.74; fy = 0.56 },
-    @{ n = "T-C"; x = 2.0; y = 6.2; sx = 3.0; sy = 1.6; fx = 0.52; fy = 0.62 }
+    @{ n = "T-A"; x = 2.0; y = 3.5; z = 0.75; sx = 3.0; sy = 1.6; fx = 0.62; fy = 0.50 },
+    @{ n = "T-B"; x = 6.5; y = 3.5; z = 0.75; sx = 3.0; sy = 1.6; fx = 0.74; fy = 0.56 },
+    @{ n = "T-C"; x = 2.0; y = 6.2; z = 0.75; sx = 3.0; sy = 1.6; fx = 0.52; fy = 0.62 }
 )
 $built = @()
 $okAll = $true
@@ -207,6 +253,18 @@ foreach ($t in $tables) {
         SetVal $win "Positioning_Y" ("{0:F3}" -f $t.y)
         SetVal $win "Size_X"        ("{0:F3}" -f $t.sx)
         SetVal $win "Size_Y"        ("{0:F3}" -f $t.sy)
+        # Orientation MUST be written explicitly: a fresh surface takes whatever the
+        # placement click implied, and on 2026-12-07 that produced VERTICAL planes.
+        # VERIFIED FROM THE SAVED FILE, not guessed: with Rotation_X=90 the stored
+        # CoordSys3D was origin,(1,0,0),(0,0,1),(0,-1,0) -- the plane spans world X
+        # and Z, i.e. it stands upright with its normal pointing sideways.
+        # Rotation_X=0 gives the identity basis: plane spans X,Y, normal +Z.
+        # (docs/calc_surface_automation_20261207.md claimed "90 = horizontal";
+        #  that number was read off the field without checking the axes. Wrong.)
+        SetVal $win "Rotation_X"    "0.000"
+        SetVal $win "Rotation_Y"    "0.000"
+        SetVal $win "Rotation_Z"    "0.000"
+        SetVal $win "Positioning_Z" ("{0:F3}" -f $t.z)
         SetVal $win "ObjectName"    $t.n
         $kick = ById $win "ObjectDescription"
         if ($kick) { try { $kick.SetFocus() } catch {} }
@@ -214,14 +272,18 @@ foreach ($t in $tables) {
 
         $okRb = (ValueClose $win "Positioning_X" $t.x) -and
                 (ValueClose $win "Positioning_Y" $t.y) -and
+                (ValueClose $win "Positioning_Z" $t.z) -and
                 (ValueClose $win "Size_X" $t.sx) -and
-                (ValueClose $win "Size_Y" $t.sy)
+                (ValueClose $win "Size_Y" $t.sy) -and
+                (ValueClose $win "Rotation_X" 0.0)
         $built += $t.n
         Write-Output ("  readback name=" + (ReadVal $win "ObjectName") +
                       " X=" + (ReadVal $win "Positioning_X") +
                       " Y=" + (ReadVal $win "Positioning_Y") +
+                      " Z=" + (ReadVal $win "Positioning_Z") +
                       " SX=" + (ReadVal $win "Size_X") +
-                      " SY=" + (ReadVal $win "Size_Y"))
+                      " SY=" + (ReadVal $win "Size_Y") +
+                      " RX=" + (ReadVal $win "Rotation_X"))
         Write-Output ("  OBJ " + $t.n + " created=true readback_ok=" + $okRb)
         if (-not $okRb) { $okAll = $false }
         $created = $true
@@ -235,4 +297,24 @@ foreach ($t in $tables) {
     }
 }
 Write-Output ("SUMMARY built=" + $built.Count + "/" + $tables.Count + " ok=" + $okAll)
-Write-Output "done (project NOT saved)"
+
+if ($Save) {
+    # Only for throwaway project copies: the probe normally leaves the project dirty
+    # so a real project can never be altered by accident.
+    Start-Sleep -Milliseconds 800
+    $saveBtn = ById $win "Save" 4000
+    if ($saveBtn -eq $null) {
+        Write-Output "SAVE fail button-missing"
+    } else {
+        try {
+            $saveBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+            Start-Sleep -Milliseconds 3000
+            [void](DismissYes $win)
+            Write-Output "SAVE ok"
+        } catch {
+            Write-Output ("SAVE fail " + $_.Exception.Message)
+        }
+    }
+} else {
+    Write-Output "done (project NOT saved)"
+}
