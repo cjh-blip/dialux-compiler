@@ -193,6 +193,61 @@ def _ch_place_luminaire_at(params: Dict[str, Any], emit: Any,
     return ok, data, "" if ok else _events_err(events)
 
 
+def _ch_calc_surfaces(params: Dict[str, Any], emit: Any,
+                      cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
+    """每桌一个计算面：IR 家具 bbox → 计算面（位置/尺寸/0.75 m/水平）。
+
+    两条输入二选一：
+      * ``furniture``：IR 家具记录清单，本通道按 bbox 换算（推荐，来源可追溯）；
+      * ``surfaces``：已经算好的面清单，原样使用。
+
+    ``exclude_ids`` 是「哪几件不算桌子」的口径（LINEARC 短号或完整 id），权威在
+    平台仓 `plan_summary.EXCLUDED_LINEARC`；这里只执行，不自立判断。
+    """
+    from src.executor.uia.calc_surface import (
+        build_surface_plan, calc_surfaces_succeeded, create_calc_surfaces,
+    )
+
+    surfaces = params.get("surfaces")
+    furniture = params.get("furniture")
+    skipped: list = []
+    if surfaces is None:
+        if not isinstance(furniture, list) or not furniture:
+            raise ValueError(
+                "缺参数：要么给 furniture（IR 家具记录清单），要么给 surfaces（面清单）")
+        exclude = params.get("exclude_ids") or []
+        if not isinstance(exclude, (list, tuple, set)):
+            raise ValueError("exclude_ids 必须是清单（LINEARC 短号或完整 id）")
+        z = params.get("workplane_m")
+        surfaces, skipped = build_surface_plan(
+            furniture, exclude_ids=exclude,
+            z=float(z) if z not in (None, "") else None)
+    if not isinstance(surfaces, list) or not surfaces:
+        raise ValueError("换算后一个计算面都没有：检查 bbox / exclude_ids")
+
+    save = params.get("save")
+    events = create_calc_surfaces(
+        surfaces,
+        save=True if save is None else bool(save),
+        cancel_check=cancel,
+        on_step=emit,
+    )
+    ok = calc_surfaces_succeeded(events)
+    units = [e for e in events if e.name[:1] == "c" and e.name[1:].isdigit()]
+    data = {
+        "steps": len(events),
+        "requested": len(surfaces),
+        "created": sum(1 for e in units if e.ok),
+        "failed": sum(1 for e in units if not e.ok),
+        "skipped": skipped,
+        "save": True if save is None else bool(save),
+        "surfaces": [{"name": s.get("name"), "x": s.get("x"), "y": s.get("y"),
+                      "z": s.get("z"), "sx": s.get("sx"), "sy": s.get("sy")}
+                     for s in surfaces],
+    }
+    return ok, data, "" if ok else _events_err(events)
+
+
 def _ch_place_furniture(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
     from src.executor.uia.furniture import place_furniture
 
@@ -332,6 +387,7 @@ ACTIONS: Dict[str, Channel] = {
     "place_luminaire_at": _ch_place_luminaire_at,
     "replace_luminaires": _ch_replace_luminaires,
     "place_furniture": _ch_place_furniture,
+    "calc_surfaces": _ch_calc_surfaces,
     "ugr": _ch_ugr,
     "export_report": _ch_export_report,
 }
@@ -347,6 +403,9 @@ def main(argv: Any = None) -> int:
     ap = argparse.ArgumentParser(prog="real_action.py", description="光枢真机动作 runner（UIA→DIALux）")
     ap.add_argument("action", nargs="?", default="", help="动作名；--list 看清单")
     ap.add_argument("--params-json", default="{}", help="动作参数（JSON 对象）")
+    ap.add_argument("--params-file", default="",
+                    help="从文件读动作参数（UTF-8 JSON）。多行参数用这个："
+                         "命令行会被 shell 吃掉引号，--params-json 只适合短参数")
     ap.add_argument("--list", action="store_true", help="列出可用动作后退出")
     args = ap.parse_args(argv)
 
@@ -364,7 +423,10 @@ def main(argv: Any = None) -> int:
                  err=f"未知动作：{args.action or '（空）'}；--list 看清单（{'、'.join(sorted(ACTIONS))}）")
         return 1
     try:
-        params = json.loads(args.params_json or "{}")
+        if args.params_file:
+            params = json.loads(Path(args.params_file).read_text(encoding="utf-8"))
+        else:
+            params = json.loads(args.params_json or "{}")
         if not isinstance(params, dict):
             raise ValueError("参数必须是 JSON 对象")
     except (ValueError, json.JSONDecodeError) as exc:
