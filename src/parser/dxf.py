@@ -722,6 +722,67 @@ def parse_dxf(path: str, cfg: Optional[ParseConfig] = None) -> dict:
     return ir_alt
 
 
+def _point_in_polygon(point, polygon) -> bool:
+    """射线法判断点是否在多边形内；边界点视为在内。"""
+    px, py = point
+    inside = False
+    for idx, current in enumerate(polygon):
+        previous = polygon[idx - 1]
+        x1, y1 = float(previous[0]), float(previous[1])
+        x2, y2 = float(current[0]), float(current[1])
+        cross = (px - x1) * (y2 - y1) - (py - y1) * (x2 - x1)
+        if (abs(cross) <= 1e-9
+                and min(x1, x2) - 1e-9 <= px <= max(x1, x2) + 1e-9
+                and min(y1, y2) - 1e-9 <= py <= max(y1, y2) + 1e-9):
+            return True
+        if (y1 > py) != (y2 > py):
+            crossing_x = (x2 - x1) * (py - y1) / (y2 - y1) + x1
+            if px < crossing_x:
+                inside = not inside
+    return inside
+
+
+def _drop_composite_rings(items, tol: float = 0.15):
+    """丢掉「面积 ≈ 所含若干小环之和」的併合环，留下真正的最小区域。
+
+    为什么（2026-12-07，208 与 sample_room 都实测到）
+    --------------------------------------------------
+    拼环走的是 DFS，返回它第一次撞上的闭合路径。一块闭合区域被内部线分隔时，它会
+    绕外圈走一整圈、再沿内线走回来 —— 面积正好等于它包住的若干块之和：208 上两块
+    1.3945 m² 的桌面模块併出 2.7890 m² 的环（误差 1e-3 量级）。这种环不是一件家具，
+    照它建计算面就会盖住空气：2.789 的环取 bbox 是 2.8×1.4 = 3.92 m²，多盖 1.13 m²。
+
+    判据用「面积 ≈ 所含小环之和」而不是「面积差 > 50%」：后者在 2 倍时恰好等于 0.5
+    判不成立，而且会把图纸上本来就一大一小的两件家具（桌 + 桌上小柜）当成併合环。
+    「至少含 2 个小环」且「面积等于它们之和（15% 内）」两条同时成立才算併合环。
+
+    产品口径（用户 2026-12-07 拍板）：图纸上 4 块一样的 L 形拼成一张十字桌时按
+    「4 张桌」算 —— 一块一个面、各自判 U₀，所以这里留小环、丢併合环。
+    """
+    keep = [True] * len(items)
+    for i, (ri, ai, _bi) in enumerate(items):
+        inner = []
+        for j, (rj, aj, _bj) in enumerate(items):
+            if i == j or aj >= ai:
+                continue
+            n = len(rj.polygon)
+            if n < 3:
+                continue
+            cx = sum(p[0] for p in rj.polygon) / n
+            cy = sum(p[1] for p in rj.polygon) / n
+            if _point_in_polygon((cx, cy), ri.polygon):
+                inner.append(aj)
+        if len(inner) < 2:
+            continue
+        total = sum(inner)
+        if abs(total - ai) / max(ai, 1e-9) <= tol:
+            logger.info(
+                "环 %s 面积 %.3f m² ≈ 所含 %d 个小环之和 %.3f → 判为併合外轮廓，剔除",
+                ri.id, ai, len(inner), total)
+            keep[i] = False
+    return [items[k] for k in range(len(items)) if keep[k]]
+
+
 def _parse_doc(doc, path: str, cfg: ParseConfig,
                stats: Optional[Dict[str, Any]] = None) -> dict:
     """按给定配置解析并组 IR（不含量纲兜底，兜底在 parse_dxf 里）。
@@ -885,25 +946,6 @@ def _parse_doc(doc, path: str, cfg: ParseConfig,
                     break
     kept_rooms = [room_rings[i][0] for i, ok in enumerate(room_keep) if ok]
 
-    def _point_in_polygon(point, polygon) -> bool:
-        """射线法判断点是否在多边形内；边界点视为在内。"""
-        px, py = point
-        inside = False
-        for idx, current in enumerate(polygon):
-            previous = polygon[idx - 1]
-            x1, y1 = float(previous[0]), float(previous[1])
-            x2, y2 = float(current[0]), float(current[1])
-            cross = (px - x1) * (y2 - y1) - (py - y1) * (x2 - x1)
-            if (abs(cross) <= 1e-9
-                    and min(x1, x2) - 1e-9 <= px <= max(x1, x2) + 1e-9
-                    and min(y1, y2) - 1e-9 <= py <= max(y1, y2) + 1e-9):
-                return True
-            if (y1 > py) != (y2 > py):
-                crossing_x = (x2 - x1) * (py - y1) / (y2 - y1) + x1
-                if px < crossing_x:
-                    inside = not inside
-        return inside
-
     # ---------- 家具去重（bbox 完全相同 → 保留1个；面积差>50% 且 bbox 重叠>70% → 保留小的）----------
     furn_keep = [True] * len(furn_rings)
     for i in range(len(furn_rings)):
@@ -931,6 +973,9 @@ def _parse_doc(doc, path: str, cfg: ParseConfig,
                     furn_keep[i] = False
                     break
     kept_furn = [furn_rings[i] for i, ok in enumerate(furn_keep) if ok]
+    # 併合环剔除：被内部线分隔的区域，DFS 会拼出「等于若干块之和」的外轮廓环。
+    # 留着它会建出一块盖住空气的计算面（208 实测多盖 1.13 m²）。
+    kept_furn = _drop_composite_rings(kept_furn)
 
     logger.info("房间过滤：%d → 房间%d + 家具%d（大面积去重%d，家具去重%d）",
                 len(all_rings), len(kept_rooms), len(kept_furn),
