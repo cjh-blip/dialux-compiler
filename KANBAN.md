@@ -592,6 +592,9 @@ Schraenke(17) / Polstermoebel(11) / Stuehle(11) / Werkbaenke(7) / Betten(5)。
             判据 = 标题变化或拆包数实体）。
           - **计算元件工具探明**：`MenuGotoShowCalculationObjectTool`（矩形/多边形/单点
             三种元件 + HeightOffset 高度 + 网格密度参数），均画布绘制语义（唯一剩余脆点）。
+            ⚠️ **2026-12-07 更新：「唯一剩余脆点」已推翻**——放置确实要过画布，但放下后
+            `Positioning_X/Y/Z`、`Size_X/Y` 可数值写入并读回生效，多面各自独立出 U₀。
+            见 `docs/calc_surface_automation_20261207.md`。连续建面状态复位仍未摸清。
           - 家具当时下一步曾暂定直写 `.evo`；该结论已被 2026-09-08 的 FurnitureTool 单件 UIA 闭环覆盖，
             批量路线见第 20 条。
           - 全过程见 `docs/standard-dialux-run.md` v2（Step 7/9/9.5/10 真机结论）。
@@ -636,6 +639,11 @@ Schraenke(17) / Polstermoebel(11) / Stuehle(11) / Werkbaenke(7) / Betten(5)。
     灯具一起校验，见 `_validate_rooms` docstring（M-new-1）
   - 自交多边形（bowtie）无检测：|面积| 非零就放过；validator 也没这条规则
 - [ ] MVP4：计算 + 报告抽取｜自动计算，抽照度/功率密度
+  - **2026-12-07 状态：主体已通，未验收**。计算通道有 `7b824a1`（含三态判定），报告抽取产出
+    `run-54f0c85973` 的 5 件产物（ir / stf / report_pdf / report_json / delivery_zip），
+    读数 865 lx / U₀ 0.35 / LPD 13.53。**卡口不在能不能算，在算什么面**：12-07 才定口径
+    （每桌一面、各自达标，见 `04_文档与档案/02_需求层判据表_20261207.md`），逐面回读未做。
+    不勾选——验收权在架构师。
 - [ ] MVP5：视觉自愈 + 异常处理｜弹窗识别、重试、日志
 
 ## 需求 ID 溯源
