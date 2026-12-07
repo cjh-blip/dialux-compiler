@@ -727,10 +727,31 @@ def _parse_doc(doc, path: str, cfg: ParseConfig,
         return (0 if (room.layer or "").upper() == WALL_RING_LAYER else 1, saw, neg_nv)
 
     all_rings = []
+    degenerate_rings = []          # 面积≈0 的环：不静默丢，记进 _meta 让人看见
     for r in raw_rooms:
         a = polygon_area(r.polygon)
         if a < MIN_AREA_M2:
-            logger.warning("丢弃伪房间 %s：面积 %.2f m² < 阈值 %.2f m²", r.id, a, MIN_AREA_M2)
+            # 面积 0 几乎一定是**拼环走错路**（沿着内部拼缝绕一圈，自己穿过自己，
+            # 正负面积抵消），不是「这里什么都没有」。2026-12-07 实测 208 布局图：
+            # 左下角一张 2.8×2.8 的十字形桌面被拆成 4 块相同模块、绕中心 90° 阵列，
+            # 两条拼缝是图里的中线；拼环沿中线走 → 面积算成 0 → 整张桌子消失。
+            # 所以这里不能只打一行 warning：物件必须留下痕迹，否则「图纸上有就是」
+            # 就成了空话，下游也永远不知道自己少算了东西。
+            xs = [p[0] for p in r.polygon]
+            ys = [p[1] for p in r.polygon]
+            logger.warning(
+                "环 %s 面积 %.3f m² < %.2f，暂按退化处理（多半是拼环沿内部拼缝自穿）；"
+                "bbox=(%.2f,%.2f,%.2f,%.2f) 顶点 %d",
+                r.id, a, MIN_AREA_M2, min(xs), min(ys), max(xs), max(ys),
+                len(r.polygon))
+            degenerate_rings.append({
+                "id": r.id,
+                "area_m2": round(a, 4),
+                "bbox": [round(min(xs), 2), round(min(ys), 2),
+                         round(max(xs), 2), round(max(ys), 2)],
+                "vertices": len(r.polygon),
+                "why": "面积≈0：拼环沿内部拼缝自穿，多为异形/分块拼合的家具",
+            })
             continue
         all_rings.append((r, a, _bbox(r.polygon)))
 
@@ -999,6 +1020,11 @@ def _parse_doc(doc, path: str, cfg: ParseConfig,
             "room_notches_removed": notches_removed,
             # 仍带 <0.2m 短边的房间数（>0 → 可能仍混入家具轮廓，见 WARNING 日志）
             "rooms_with_sawtooth": rooms_with_saw,
+            # 面积≈0 被剔除的环：**图纸上有、但我们没建成**的东西。
+            # 非空即表示本次解析少算了物件，下游不得声称「全算到了」。
+            # 典型来源：异形桌面被画成 4 块相同模块绕中心阵列，内部拼缝被拼环当成边界。
+            "degenerate_rings": degenerate_rings,
+            "degenerate_ring_count": len(degenerate_rings),
         },
     }
 
