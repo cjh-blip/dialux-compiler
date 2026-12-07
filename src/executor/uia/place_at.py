@@ -31,9 +31,11 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import re
 import subprocess
 import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -158,51 +160,90 @@ def place_luminaires_at(
 
         events: List[StepEvent] = []
         cancelled = False
+        timed_out = {"hit": False}
         assert proc.stdout is not None
         total_units = len(rows)
-        for line in proc.stdout:
-            if cancel_check is not None and cancel_check():
-                proc.kill()
-                cancelled = True
-                logger.warning("收到停止请求，落灯中止（DIALux 内是半成品）")
-                break
-            parsed = _parse(line)
-            if parsed is None:
-                if line.strip():
-                    logger.debug("落灯输出（非 STEP）：%s", line.rstrip())
-                continue
-            name, ok, detail = parsed
-            # 进度：p<n> 步按盏数推进，其余步按固定比例。
-            # 判据必须是「p + 纯数字」——早期写成 startswith("p")，把 plan 和
-            # place-done 也当成落灯步，日志里出现「落第 lan 盏」（2026-11-25 真机抓出）。
-            m_unit = _UNIT_RE.match(name)
-            done_units = sum(1 for e in events if _UNIT_RE.match(e.name))
-            if m_unit:
-                progress = min(99.0, done_units / max(1, total_units) * 100.0)
-            elif name == "save":
-                progress = 99.0
-            elif name == "place-done":
-                progress = 100.0
-            else:
-                progress = min(5.0, done_units / max(1, total_units) * 100.0)
-            ev = StepEvent(
-                name=name,
-                title=f"落第 {m_unit.group(1)} 盏" if m_unit else name,
-                ok=ok,
-                detail=detail,
-                progress=progress,
-            )
-            events.append(ev)
-            logger.info("[%5.1f%%] %s %s%s", ev.progress, ev.title,
-                        "OK" if ok else "失败", f"（{detail}）" if detail else "")
-            if on_step is not None:
-                on_step(ev)
+
+        def _kill_on_budget() -> None:
+            # 读循环会一直阻塞在 readline 上，排在它后面的 `proc.wait(timeout=budget)`
+            # 根本轮不到——2026-12-03 三次落灯都是这样被外层 600 s 看门狗杀掉的。
+            # 按预算到点先杀**进程树**：`powershell_exe()` 在 Scoop 环境下是 shim，
+            # 只杀 shim 的话真正的 pwsh 还活着、管道不关，读循环照样卡死
+            # （2026-12-07 实测：426 s 的预算到点了，600 s 还是外层杀的）。
+            poll = getattr(proc, "poll", None)
+            if callable(poll) and poll() is not None:
+                # shim 已经退了，但它拉起的真 pwsh 还握着管道。照样按 pid 试一次树杀
+                # （taskkill 对已退进程只是报错，不会误伤），杀不掉就交给外层看门狗。
+                pass
+            timed_out["hit"] = True
+            try:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                                   capture_output=True, timeout=15)
+                else:
+                    proc.kill()
+            except (OSError, subprocess.SubprocessError):
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+
+        watchdog = threading.Timer(budget, _kill_on_budget)
+        watchdog.daemon = True
+        watchdog.start()
+        try:
+            for line in proc.stdout:
+                if cancel_check is not None and cancel_check():
+                    proc.kill()
+                    cancelled = True
+                    logger.warning("收到停止请求，落灯中止（DIALux 内是半成品）")
+                    break
+                parsed = _parse(line)
+                if parsed is None:
+                    if line.strip():
+                        logger.debug("落灯输出（非 STEP）：%s", line.rstrip())
+                    continue
+                name, ok, detail = parsed
+                # 进度：p<n> 步按盏数推进，其余步按固定比例。
+                # 判据必须是「p + 纯数字」——早期写成 startswith("p")，把 plan 和
+                # place-done 也当成落灯步，日志里出现「落第 lan 盏」（2026-11-25 真机抓出）。
+                m_unit = _UNIT_RE.match(name)
+                done_units = sum(1 for e in events if _UNIT_RE.match(e.name))
+                if m_unit:
+                    progress = min(99.0, done_units / max(1, total_units) * 100.0)
+                elif name == "save":
+                    progress = 99.0
+                elif name == "place-done":
+                    progress = 100.0
+                else:
+                    progress = min(5.0, done_units / max(1, total_units) * 100.0)
+                ev = StepEvent(
+                    name=name,
+                    title=f"落第 {m_unit.group(1)} 盏" if m_unit else name,
+                    ok=ok,
+                    detail=detail,
+                    progress=progress,
+                )
+                events.append(ev)
+                logger.info("[%5.1f%%] %s %s%s", ev.progress, ev.title,
+                            "OK" if ok else "失败", f"（{detail}）" if detail else "")
+                if on_step is not None:
+                    on_step(ev)
+        finally:
+            watchdog.cancel()
 
         try:
             proc.wait(timeout=budget)
         except subprocess.TimeoutExpired:
             proc.kill()
             logger.error("落灯驱动超时 %ds，已杀掉", budget)
+        if timed_out["hit"]:
+            placed = sum(1 for e in events if _UNIT_RE.match(e.name) and e.ok)
+            events.append(StepEvent(
+                "timeout", "落灯超时", False,
+                f"超时 {budget}s 已中止；步骤流里落成 {placed}/{total_units} 盏，"
+                "工程里到底几盏要看保存后的 .evo",
+                99.0))
         stderr = (proc.stderr.read() if proc.stderr else "") or ""
         if stderr.strip():
             logger.warning("落灯 stderr：%s", stderr.strip()[:300])
