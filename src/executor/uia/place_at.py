@@ -54,6 +54,78 @@ BASE_TIMEOUT_S = 90
 #: 单盏步骤名形如 p1/p2/...；必须与 plan/place-done 区分开。
 _UNIT_RE = re.compile(r"^p(\d+)$")
 
+#: 判定"这是我们起的那个解释器"的命令行特征。宁可漏杀也不能误杀：
+#: 只有命令行同时像解释器、又带着本脚本名，才认作孤儿。
+_SHELL_HINTS = ("place_luminaire_at", "powershell", "pwsh")
+
+
+def _taskkill(pid: int) -> bool:
+    """按 pid 杀进程树。pid 已退时 taskkill 返回非 0，属于正常情况。"""
+    try:
+        r = subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
+                           capture_output=True, timeout=15)
+        return r.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def _children_with_cmdline(pid: int) -> List[tuple]:
+    """直接子进程的 ``(pid, 命令行)``。
+
+    Windows 不重写 PPID：shim 退出后，它拉起的真解释器仍是"父 pid = shim"，
+    所以**父进程已死照样查得到**。这是 ``taskkill /T`` 唯一够不着的那一段
+    （2026-12-07 实测：shim 先退，426 s 预算到点没杀掉，600 s 还是外层杀的）。
+    """
+    if os.name != "nt":
+        return []
+    script = (
+        'Get-CimInstance Win32_Process -Filter "ParentProcessId=%d" | '
+        'ForEach-Object { $_.ProcessId.ToString() + "`t" + $_.CommandLine }' % pid
+    )
+    try:
+        r = subprocess.run(
+            [powershell_exe(), "-NoProfile", "-NonInteractive", "-Command", script],
+            capture_output=True, text=True, timeout=20,
+            encoding="utf-8", errors="replace",
+        )
+    except (OSError, subprocess.SubprocessError):
+        return []
+    out: List[tuple] = []
+    for line in (r.stdout or "").splitlines():
+        head, _, cmd = line.partition("\t")
+        head = head.strip()
+        if head.isdigit():
+            out.append((int(head), cmd.strip()))
+    return out
+
+
+def _terminate_tree(proc) -> str:
+    """终止 proc 及其子孙，返回做了什么（写日志、也给测试断言）。
+
+    两条路都要走：
+    1. ``taskkill /T``——shim 还活着时，树是完整的，这一条就够；
+    2. 按 ParentProcessId 反查——shim 已退时树断了，只剩孤儿握着管道。
+       不补这一步，读循环永远等不到 EOF，超时形同虚设。
+    """
+    if os.name != "nt":
+        try:
+            proc.kill()
+            return "kill"
+        except OSError:
+            return "kill-failed"
+
+    notes: List[str] = []
+    if _taskkill(proc.pid):
+        notes.append("tree")
+
+    for child_pid, cmdline in _children_with_cmdline(proc.pid):
+        low = (cmdline or "").lower()
+        if any(h in low for h in _SHELL_HINTS):
+            if _taskkill(child_pid):
+                notes.append("orphan:%d" % child_pid)
+
+    return "+".join(notes) if notes else "none"
+
 
 def normalize(placements: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """校验并规整落灯清单；任何非有限数值都直接拒绝，不做静默修正。
@@ -167,26 +239,12 @@ def place_luminaires_at(
         def _kill_on_budget() -> None:
             # 读循环会一直阻塞在 readline 上，排在它后面的 `proc.wait(timeout=budget)`
             # 根本轮不到——2026-12-03 三次落灯都是这样被外层 600 s 看门狗杀掉的。
-            # 按预算到点先杀**进程树**：`powershell_exe()` 在 Scoop 环境下是 shim，
-            # 只杀 shim 的话真正的 pwsh 还活着、管道不关，读循环照样卡死
-            # （2026-12-07 实测：426 s 的预算到点了，600 s 还是外层杀的）。
-            poll = getattr(proc, "poll", None)
-            if callable(poll) and poll() is not None:
-                # shim 已经退了，但它拉起的真 pwsh 还握着管道。照样按 pid 试一次树杀
-                # （taskkill 对已退进程只是报错，不会误伤），杀不掉就交给外层看门狗。
-                pass
+            # 到点必须先把**管道那头**弄死，读循环才会返回 EOF：
+            # 只杀 shim 没用（真 pwsh 还活着），只杀自己这个 pid 也没用（shim 早退了），
+            # 所以交给 `_terminate_tree` 两条路都走一遍。
             timed_out["hit"] = True
-            try:
-                if os.name == "nt":
-                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(proc.pid)],
-                                   capture_output=True, timeout=15)
-                else:
-                    proc.kill()
-            except (OSError, subprocess.SubprocessError):
-                try:
-                    proc.kill()
-                except OSError:
-                    pass
+            note = _terminate_tree(proc)
+            logger.warning("落灯超预算 %ds，已终止（%s）", budget, note)
 
         watchdog = threading.Timer(budget, _kill_on_budget)
         watchdog.daemon = True
@@ -233,10 +291,12 @@ def place_luminaires_at(
             watchdog.cancel()
 
         try:
-            proc.wait(timeout=budget)
+            # 读循环结束说明管道已关，正常情况下进程此刻也已退；给 10 s 收尾即可。
+            # 还等满 budget 的话，树杀失败时会把一次超时拖成两次。
+            proc.wait(timeout=10)
         except subprocess.TimeoutExpired:
-            proc.kill()
-            logger.error("落灯驱动超时 %ds，已杀掉", budget)
+            _terminate_tree(proc)
+            logger.error("落灯驱动超时 %ds，进程仍在（已补杀一次）", budget)
         if timed_out["hit"]:
             placed = sum(1 for e in events if _UNIT_RE.match(e.name) and e.ok)
             events.append(StepEvent(
@@ -244,7 +304,17 @@ def place_luminaires_at(
                 f"超时 {budget}s 已中止；步骤流里落成 {placed}/{total_units} 盏，"
                 "工程里到底几盏要看保存后的 .evo",
                 99.0))
-        stderr = (proc.stderr.read() if proc.stderr else "") or ""
+        # 进程还活着时绝不能 read()：没有 EOF 的管道会把它变成第二个阻塞点，
+        # 前面修的 stdout 就白修了。读不到就明说读不到，不装作读过了。
+        stderr = ""
+        if proc.stderr is not None:
+            if proc.poll() is None:
+                logger.debug("落灯进程未退出，stderr 不读（避免二次阻塞）")
+            else:
+                try:
+                    stderr = proc.stderr.read() or ""
+                except (OSError, ValueError):
+                    stderr = ""
         if stderr.strip():
             logger.warning("落灯 stderr：%s", stderr.strip()[:300])
         if cancelled:

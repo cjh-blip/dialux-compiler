@@ -15,10 +15,13 @@ import inspect
 import json
 import re
 import subprocess
+import threading
+import time
 from pathlib import Path
 
 import pytest
 
+from src.executor.uia import place_at as place_at_mod
 from src.executor.uia.driver import StepEvent
 from src.executor.uia.place_at import (
     PLACE_PS1,
@@ -292,3 +295,138 @@ def test_ps1_does_not_reuse_the_save_switch_name() -> None:
     offenders = [ln.strip() for ln in src.splitlines()
                  if re.match(r"^\$save\s*=", ln.strip(), re.IGNORECASE)]
     assert not offenders, f"与 [switch]$Save 重名：{offenders}"
+
+
+# ------------------------------------------------------------------ 超时：必须真能终止
+
+class _StuckStdout:
+    """前几行正常吐，之后一直卡着——模拟 PowerShell 在某个 UIA 调用上不返回。"""
+
+    def __init__(self, lines, stop: threading.Event, block: bool = True) -> None:
+        self._lines = list(lines)
+        self._stop = stop
+        self._block = block
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        if self._lines:
+            return self._lines.pop(0)
+        if self._block:
+            self._stop.wait(5)
+        raise StopIteration
+
+
+class _Proc:
+    """最小假进程：够 place_at 用，不碰真管道。"""
+
+    pid = 4242
+
+    def __init__(self, lines, stop, alive=True, stderr=None, block=True) -> None:
+        self.stdout = _StuckStdout(lines, stop, block=block)
+        self.stderr = stderr
+        self._alive = alive
+
+    def poll(self):
+        return None if self._alive else 0
+
+    def wait(self, timeout=None):
+        return 0
+
+    def kill(self):
+        self._alive = False
+
+
+def _budget(monkeypatch, per_unit: float) -> None:
+    monkeypatch.setattr(place_at_mod, "BASE_TIMEOUT_S", 0)
+    monkeypatch.setattr(place_at_mod, "PER_UNIT_TIMEOUT_S", per_unit)
+
+
+def test_budget_kills_the_orphan_shell_when_the_shim_already_exited(monkeypatch) -> None:
+    """shim 已退、真解释器还握着管道时，必须按 ParentProcessId 反查并杀掉。
+
+    2026-12-07 的遗留洞：只按 ``proc.pid`` 树杀，shim 一退就什么都杀不到，
+    读循环等不到 EOF，426 s 的预算形同虚设，最后仍是外层 600 s 看门狗收尸。
+    """
+    stop = threading.Event()
+    killed: list = []
+    queried: list = []
+
+    def fake_taskkill(pid):
+        killed.append(pid)
+        stop.set()              # 杀掉任何一个就等于管道会关，读循环立刻收尾
+        return True
+
+    def fake_children(pid):
+        queried.append(pid)
+        return [(777, r'"C:\pwsh.exe" -NoProfile -File "D:\...\place_luminaire_at.ps1"')]
+
+    monkeypatch.setattr(place_at_mod, "_taskkill", fake_taskkill)
+    monkeypatch.setattr(place_at_mod, "_children_with_cmdline", fake_children)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _Proc([], stop, alive=False))
+    _budget(monkeypatch, 0.05)
+
+    events = place_luminaires_at([{"x": 0, "y": 0, "z": 4}])
+
+    assert queried == [4242], "shim 退了就必须反查子进程，不能只试一次树杀"
+    assert 777 in killed
+    assert any(e.name == "timeout" for e in events)
+
+
+def test_budget_never_kills_a_foreign_child(monkeypatch) -> None:
+    """反查出来的子进程若不是解释器，不许动——误杀的代价比超时大。"""
+    stop = threading.Event()
+    killed: list = []
+
+    monkeypatch.setattr(place_at_mod, "_taskkill",
+                        lambda pid: (killed.append(pid), stop.set(), True)[2])
+    monkeypatch.setattr(place_at_mod, "_children_with_cmdline",
+                        lambda pid: [(888, r"C:\Windows\notepad.exe 笔记.txt")])
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _Proc([], stop, alive=False))
+    _budget(monkeypatch, 0.05)
+
+    place_luminaires_at([{"x": 0, "y": 0, "z": 4}])
+
+    assert 888 not in killed
+
+
+def test_timeout_reports_how_many_landed_instead_of_hanging(monkeypatch) -> None:
+    """超时也要交回执：落了 N/M 盏，而不是让外层等 600 s 什么都不知道。"""
+    stop = threading.Event()
+
+    monkeypatch.setattr(place_at_mod, "_taskkill", lambda pid: (stop.set(), True)[1])
+    monkeypatch.setattr(place_at_mod, "_children_with_cmdline", lambda pid: [])
+    monkeypatch.setattr(subprocess, "Popen",
+                        lambda *a, **k: _Proc(["STEP p1 ok\n", "STEP p2 ok\n"], stop))
+    _budget(monkeypatch, 0.05)
+
+    started = time.monotonic()
+    events = place_luminaires_at([{"x": 0, "y": 0, "z": 4},
+                                  {"x": 1, "y": 0, "z": 4},
+                                  {"x": 2, "y": 0, "z": 4}])
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 3, "预算到点后必须立刻返回，不能等满外层看门狗"
+    timeout_ev = [e for e in events if e.name == "timeout"]
+    assert timeout_ev, "超时必须有回执"
+    assert "2/3" in timeout_ev[0].detail
+    assert place_at_succeeded(events) is False
+
+
+def test_stderr_is_not_read_while_the_process_is_still_alive(monkeypatch) -> None:
+    """进程活着时读 stderr 会变成第二个阻塞点，把刚修好的 stdout 白修一遍。"""
+
+    class _Boom:
+        def read(self):
+            raise AssertionError("进程未退出就读 stderr：这里会永久阻塞")
+
+    stop = threading.Event()
+    monkeypatch.setattr(place_at_mod, "_taskkill", lambda pid: True)
+    monkeypatch.setattr(place_at_mod, "_children_with_cmdline", lambda pid: [])
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: _Proc(
+        ["STEP p1 ok\n", "STEP place-done ok\n"], stop, alive=True,
+        stderr=_Boom(), block=False))
+
+    events = place_luminaires_at([{"x": 0, "y": 0, "z": 4}])
+    assert place_at_succeeded(events) is True
