@@ -31,10 +31,10 @@ def test_list_has_all_actions(capsys) -> None:
     ra = _load()
     assert ra.main(["--list"]) == 0
     (payload,) = _parse_out(capsys)
-    assert payload["actions"] == ["calculate", "export_report", "import_luminaire",
-                                  "import_stf", "launch_dialux", "place_furniture",
-                                  "place_luminaire_at", "place_luminaires",
-                                  "replace_luminaires", "ugr"]
+    assert payload["actions"] == ["calc_surfaces", "calculate", "export_report",
+                                  "import_luminaire", "import_stf", "launch_dialux",
+                                  "place_furniture", "place_luminaire_at",
+                                  "place_luminaires", "replace_luminaires", "ugr"]
 
 
 def test_ok_channel_streams_steps_then_receipt(capsys) -> None:
