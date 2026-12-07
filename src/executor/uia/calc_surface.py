@@ -57,8 +57,12 @@ CALC_PS1 = resource_path("src/executor/uia/calc_surfaces.ps1")
 
 #: 桌面高度缺省值（GB 50034 参考平面 = 0.75 m 水平面）。
 DEFAULT_WORKPLANE_M = 0.75
-#: 小于这个边长的轮廓当噪声丢掉（图例细条、文字框）。
-MIN_SIDE_M = 0.10
+#: 短边低于这个值就**标记** thin（不当桌子用），但**不丢弃**。
+#: 2026-12-07 的教训：原先这里直接丢，等于替图纸做判断。
+#: 实测 LINEARC_039 是 7 cm × 188 cm 的薄板（离右墙 33 cm），图纸上确实存在；
+#: 它该不该参与「桌面照度达标」是产品判断，不是解析器能删掉的东西。
+#: 所以：照建、照算、在回执里打 thin 标记，下游自己决定要不要计入合规。
+THIN_SIDE_M = 0.10
 #: 单个面的超时预算（秒）。**实测 2026-12-07：约 20 s/面**（每面都要重选类型 +
 #: 点画布 + 写 6 个字段 + 踢焦点 + 读回，另有 1.6 s 类型等待）。早先按 15 s 估，
 #: 12 个面刚好卡在预算边上被看门狗截断——预算不是「平均耗时」，是「不能误杀」。
@@ -111,6 +115,8 @@ def surface_from_furniture(rec: Dict[str, Any], *,
         "sx": sx,
         "sy": sy,
         "rx": 0.0, "ry": 0.0, "rz": 0.0,
+        # 薄板标记：照建照算，但下游据此决定要不要把它算进「桌面达标」。
+        "thin": min(sx, sy) < THIN_SIDE_M,
     }
 
 
@@ -118,41 +124,46 @@ def build_surface_plan(
     furniture: Iterable[Dict[str, Any]],
     *,
     exclude_ids: Optional[Iterable[str]] = None,
-    min_side_m: float = MIN_SIDE_M,
+    exclude_reasons: Optional[Dict[str, str]] = None,
+    drop_thin: bool = False,
     z: Optional[float] = None,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """家具清单 → (要建的面, 被跳过的 + 原因)。
 
-    ``exclude_ids`` 收 LINEARC 短号（``"016"``）或完整 id 都行；口径来自平台仓
-    `EXCLUDED_LINEARC`，本模块不自立判断。
+    ``exclude_ids`` 收 LINEARC 短号（``"016"``）或完整 id 都行；口径来自平台仓，
+    本模块不自立判断。
 
-    ``min_side_m`` 不是「桌子判断」，是**噪声闸**：图上 7 cm 宽的长条（图例、文字框、
-    叠线）建出来只会污染结果面板，所以短边低于 10 cm 的一律丢掉并在 ``skipped``
-    里写明原因，可逐条复核。
+    ``exclude_reasons`` 给每件被排除的东西一句人话理由（``{"039": "白板"}``）。
+    只写 ``excluded`` 是没用的——「柜/架」和「白板」在产品上是两回事：
+    前者桌面照度不适用，后者要的是板面**垂直**照度，压根不是同一路量测。
+
+    **默认不因为「窄」丢弃**（``drop_thin=False``）：图纸上画了的东西就要建、要算，
+    窄不窄是产品判断。薄板会被打上 ``thin=True``，下游据此决定要不要计入合规。
+    只有两类会进 ``skipped``：调用方明确排除的，以及几何本身没法建面的
+    （bbox 退化、斜放、字段缺失）——那些是「做不了」，不是「不想要」。
     """
     want = {str(v) for v in (exclude_ids or ())}
+    reasons = {str(k): str(v) for k, v in (exclude_reasons or {}).items()}
     surfaces: List[Dict[str, Any]] = []
     skipped: List[Dict[str, Any]] = []
     for rec in furniture:
         if not isinstance(rec, dict):
             raise ValueError(f"家具记录不是对象：{type(rec).__name__}")
         rid = str(rec.get("id") or "")
-        if want and (rid in want or _linearc_short(rid) in want):
-            skipped.append({"id": rid, "reason": "excluded"})
-            continue
-        bbox = rec.get("bbox") or [0, 0, 0, 0]
-        try:
-            x0, y0, x1, y1 = (float(v) for v in bbox)
-            small = min(abs(x1 - x0), abs(y1 - y0)) < float(min_side_m)
-        except (TypeError, ValueError):
-            small = True
-        if small:
-            skipped.append({"id": rid, "reason": f"side<{min_side_m}"})
+        short = _linearc_short(rid)
+        if want and (rid in want or short in want):
+            skipped.append({"id": rid,
+                            "reason": reasons.get(rid) or reasons.get(short) or "excluded"})
             continue
         try:
-            surfaces.append(surface_from_furniture(rec, z=z))
+            surf = surface_from_furniture(rec, z=z)
         except ValueError as exc:
             skipped.append({"id": rid, "reason": str(exc)})
+            continue
+        if surf["thin"] and drop_thin:
+            skipped.append({"id": rid, "reason": f"thin<{THIN_SIDE_M}（调用方要求丢弃）"})
+            continue
+        surfaces.append(surf)
     return surfaces, skipped
 
 
