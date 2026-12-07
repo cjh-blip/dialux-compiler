@@ -99,21 +99,40 @@ def test_exclude_ids_accepts_short_and_full_id() -> None:
 
 
 def test_no_exclude_list_means_build_everything() -> None:
-    """本模块不自立口径：不给 exclude_ids 就全建，不偷偷按面积筛桌子。
-
-    （唯一例外是「边长 < 10 cm 的退化细条」，那是噪声不是桌子，见下一条。）
-    """
+    """本模块不自立口径：不给 exclude_ids 就全建，不偷偷按面积筛桌子。"""
     rows = [_rec("LINEARC_024_E5_3DDB", bbox=(3.3, 5.8, 3.9, 7.0)),   # 0.60x1.20
             _rec()]
     surfaces, skipped = build_surface_plan(rows)
     assert len(surfaces) == 2 and skipped == []
 
 
-def test_thin_slivers_are_dropped_with_a_reason() -> None:
-    rows = [_rec("junk", bbox=(0.0, 0.0, 0.05, 2.0))]
+def test_thin_panel_is_kept_and_flagged_not_dropped() -> None:
+    """图纸上画了就要建：7 cm x 188 cm 的薄板照建，只打 thin 标记。
+
+    2026-12-07 用户点名 LINEARC_039 之后改的口径。原实现按「短边<10cm」直接丢，
+    那等于解析器替图纸决定「这块不存在」——越权了。
+    """
+    rows = [_rec("LINEARC_039_E4_4CD7", bbox=(11.4973, 0.909, 11.5673, 2.791))]
     surfaces, skipped = build_surface_plan(rows)
+    assert len(surfaces) == 1 and skipped == []
+    s = surfaces[0]
+    assert s["thin"] is True
+    assert s["sx"] == pytest.approx(0.07, abs=1e-6)
+    assert s["sy"] == pytest.approx(1.882, abs=1e-6)
+
+
+def test_normal_table_is_not_flagged_thin() -> None:
+    s = surface_from_furniture(_rec())
+    assert s["thin"] is False
+
+
+def test_dropping_thin_is_opt_in_and_says_why() -> None:
+    """要丢也行，但必须是调用方明确要求，且原因写清楚。"""
+    rows = [_rec("LINEARC_039_E4_4CD7", bbox=(11.4973, 0.909, 11.5673, 2.791))]
+    surfaces, skipped = build_surface_plan(rows, drop_thin=True)
     assert surfaces == []
-    assert skipped[0]["reason"].startswith("side<")
+    assert skipped[0]["id"] == "LINEARC_039_E4_4CD7"
+    assert "调用方要求丢弃" in skipped[0]["reason"]
 
 
 # ---------------------------------------------------------------- STEP 契约

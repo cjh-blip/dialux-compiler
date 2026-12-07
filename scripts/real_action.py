@@ -216,11 +216,19 @@ def _ch_calc_surfaces(params: Dict[str, Any], emit: Any,
             raise ValueError(
                 "缺参数：要么给 furniture（IR 家具记录清单），要么给 surfaces（面清单）")
         exclude = params.get("exclude_ids") or []
-        if not isinstance(exclude, (list, tuple, set)):
-            raise ValueError("exclude_ids 必须是清单（LINEARC 短号或完整 id）")
+        if isinstance(exclude, dict):
+            # {id: 理由}：理由要能说清「柜/架」「白板」这种产品差异，
+            # 只写 excluded 分不出「不适用桌面照度」和「根本不是桌面」。
+            exclude_ids = list(exclude.keys())
+            exclude_reasons = {str(k): str(v) for k, v in exclude.items()}
+        elif isinstance(exclude, (list, tuple, set)):
+            exclude_ids = list(exclude)
+            exclude_reasons = {}
+        else:
+            raise ValueError("exclude_ids 必须是清单（短号/完整 id）或 {id: 理由} 对象")
         z = params.get("workplane_m")
         surfaces, skipped = build_surface_plan(
-            furniture, exclude_ids=exclude,
+            furniture, exclude_ids=exclude_ids, exclude_reasons=exclude_reasons,
             z=float(z) if z not in (None, "") else None)
     if not isinstance(surfaces, list) or not surfaces:
         raise ValueError("换算后一个计算面都没有：检查 bbox / exclude_ids")
@@ -240,9 +248,13 @@ def _ch_calc_surfaces(params: Dict[str, Any], emit: Any,
         "created": sum(1 for e in units if e.ok),
         "failed": sum(1 for e in units if not e.ok),
         "skipped": skipped,
+        # 薄板（如 7 cm 宽的屏风）照建照算，但打标：下游据此决定是否计入「桌面达标」。
+        # 图纸上有的东西不因为「窄」被删掉——2026-12-07 用户点名 039 后的口径。
+        "thin": [s.get("name") for s in surfaces if s.get("thin")],
         "save": True if save is None else bool(save),
         "surfaces": [{"name": s.get("name"), "x": s.get("x"), "y": s.get("y"),
-                      "z": s.get("z"), "sx": s.get("sx"), "sy": s.get("sy")}
+                      "z": s.get("z"), "sx": s.get("sx"), "sy": s.get("sy"),
+                      "thin": bool(s.get("thin"))}
                      for s in surfaces],
     }
     return ok, data, "" if ok else _events_err(events)
