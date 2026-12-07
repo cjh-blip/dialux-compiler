@@ -1,0 +1,162 @@
+# probe_calc_surface.ps1 -- 2026-12-07 verified: build calculation surfaces on a DIALux room.
+#
+# WHY: "one table = one calculation surface" was believed impossible because the
+# SOP said there is no coordinate input. That was wrong: you must click the canvas
+# once to place the object, AFTER which Positioning_* and Size_* accept values.
+#
+# PREREQUISITE: DIALux already running (launch via WMI, never Popen) with a room
+# project open. This script does NOT launch DIALux and does NOT save the project.
+#
+# PURE-ASCII RULE: every Chinese element name is built from char codes at runtime.
+# PS 5.1 reads a BOM-less .ps1 as GBK; raw CJK in comments/strings breaks braces.
+
+$ErrorActionPreference = 'Continue'
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public class CSU {
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern void mouse_event(uint f, uint dx, uint dy, uint d, IntPtr e);
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+}
+"@
+
+# ---- Chinese names as char codes (keep file pure ASCII) ----
+$NM_CALC_TOOL  = -join ([char[]]@(0x8BA1, 0x7B97, 0x5143, 0x4EF6))              # calc element
+$NM_SURFACE    = -join ([char[]]@(0x8BA1, 0x7B97, 0x8868, 0x9762))              # calc surface
+$NM_YES        = -join ([char[]]@(0x662F))                                       # "yes"
+$NM_CALC_START = -join ([char[]]@(0x8BA1, 0x7B97))                               # "calc"
+
+$p = Get-Process -Name "DIALux_x64" -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $p) { Write-Output "FAIL no-dialux-process"; exit 1 }
+$root = [System.Windows.Automation.AutomationElement]::RootElement
+$c0 = New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty, $p.Id)
+$win = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $c0)
+if (-not $win) { Write-Output "FAIL no-main-window"; exit 1 }
+Write-Output ("window=" + $win.Current.Name)
+
+function ById($w, $id) {
+    return $w.FindFirst([System.Windows.Automation.TreeScope]::Descendants,
+        (New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty, $id)))
+}
+function ByNameClass($w, $name, $cls) {
+    $all = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+    for ($i = 0; $i -lt $all.Count; $i++) {
+        $e = $all.Item($i)
+        try { if ([string]$e.Current.Name -eq $name -and [string]$e.Current.ClassName -eq $cls) { return $e } } catch {}
+    }
+    return $null
+}
+function ReadVal($w, $id) {
+    $e = ById $w $id
+    if (-not $e) { return "MISSING" }
+    try { return $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { return "READERR" }
+}
+function SetVal($w, $id, $val) {
+    $e = ById $w $id
+    if (-not $e) { Write-Output ("  MISSING " + $id); return }
+    try { $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue([string]$val) }
+    catch { Write-Output ("  SETFAIL " + $id + " : " + $_) }
+}
+function DismissYes($w) {
+    # "results will be invalid" modal; only appears the first time geometry changes
+    for ($k = 0; $k -lt 8; $k++) {
+        $bs = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+            (New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::Button)))
+        for ($i = 0; $i -lt $bs.Count; $i++) {
+            $b = $bs.Item($i)
+            try {
+                if ([string]$b.Current.Name -eq $NM_YES) {
+                    $b.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                    Start-Sleep -Milliseconds 1400
+                    return $true
+                }
+            } catch {}
+        }
+        Start-Sleep -Milliseconds 350
+    }
+    return $false
+}
+function ClickCanvas($w) {
+    # Rule: re-sample foreground right before clicking; refuse if not DIALux.
+    [void][CSU]::ShowWindow($w.Current.NativeWindowHandle, 3)
+    Start-Sleep -Milliseconds 400
+    [void][CSU]::SetForegroundWindow($w.Current.NativeWindowHandle)
+    Start-Sleep -Milliseconds 700
+    $fg = [CSU]::GetForegroundWindow()
+    $fpid = 0
+    [void][CSU]::GetWindowThreadProcessId($fg, [ref]$fpid)
+    if ($fpid -ne $p.Id) { Write-Output "  ABORT foreground-not-dialux"; return $false }
+    $rb = $w.Current.BoundingRectangle
+    $tx = [int]($rb.X + $rb.Width * 0.62)
+    $ty = [int]($rb.Y + $rb.Height * 0.55)
+    [void][CSU]::SetCursorPos($tx, $ty)
+    Start-Sleep -Milliseconds 250
+    [CSU]::mouse_event(0x0002, 0, 0, 0, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 80
+    [CSU]::mouse_event(0x0004, 0, 0, 0, [IntPtr]::Zero)
+    return $true
+}
+
+# 1) switch to the calc-element mode tab
+$tb = ByNameClass $win $NM_CALC_TOOL "TextBlock"
+if (-not $tb) { Write-Output "FAIL calc-tool-tab-not-found"; exit 1 }
+$walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+$tab = $walker.GetParent($walker.GetParent($tb))
+try { $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+catch { Write-Output "FAIL tab-select"; exit 1 }
+Start-Sleep -Seconds 3
+Write-Output ("mode-tab=" + $tab.Current.Name)
+
+# 2) pick the "surface" object type in the left column
+$liCond = New-Object System.Windows.Automation.PropertyCondition(
+    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+    [System.Windows.Automation.ControlType]::ListItem)
+$lis = $win.FindAll([System.Windows.Automation.TreeScope]::Descendants, $liCond)
+$typeItem = $null
+for ($i = 0; $i -lt $lis.Count; $i++) {
+    $li = $lis.Item($i)
+    try { if ([string]$li.Current.Name -eq $NM_SURFACE) { $typeItem = $li; break } } catch {}
+}
+if (-not $typeItem) { Write-Output "FAIL surface-type-item-not-found"; exit 1 }
+try { $typeItem.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() }
+catch { Write-Output "FAIL type-select"; exit 1 }
+Start-Sleep -Milliseconds 800
+Write-Output "type=surface selected"
+
+# 3) build one surface per row
+$tables = @(
+    @{ n = "T-A"; x = 2.0; y = 3.5; sx = 3.0; sy = 1.6 },
+    @{ n = "T-B"; x = 6.5; y = 3.5; sx = 3.0; sy = 1.6 },
+    @{ n = "T-C"; x = 2.0; y = 6.2; sx = 3.0; sy = 1.6 }
+)
+foreach ($t in $tables) {
+    Write-Output ("=== build " + $t.n)
+    $place = ById $win "aid_NewPointCalculationObject"
+    if (-not $place) { Write-Output "FAIL place-button-missing"; break }
+    try { $place.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+    catch { Write-Output "  invoke-failed" }
+    Start-Sleep -Milliseconds 1200
+    if (-not (ClickCanvas $win)) { break }
+    Start-Sleep -Milliseconds 1500
+    [void](DismissYes $win)
+    Start-Sleep -Milliseconds 800
+    SetVal $win "Positioning_X" ("{0:F3}" -f $t.x)
+    SetVal $win "Positioning_Y" ("{0:F3}" -f $t.y)
+    SetVal $win "Size_X"        ("{0:F3}" -f $t.sx)
+    SetVal $win "Size_Y"        ("{0:F3}" -f $t.sy)
+    SetVal $win "ObjectName"    $t.n
+    $kick = ById $win "ObjectDescription"
+    if ($kick) { try { $kick.SetFocus() } catch {} }
+    Start-Sleep -Milliseconds 900
+    Write-Output ("  readback name=" + (ReadVal $win "ObjectName") + " X=" + (ReadVal $win "Positioning_X") + " Y=" + (ReadVal $win "Positioning_Y") + " SX=" + (ReadVal $win "Size_X") + " SY=" + (ReadVal $win "Size_Y"))
+}
+Write-Output "done (project NOT saved)"
