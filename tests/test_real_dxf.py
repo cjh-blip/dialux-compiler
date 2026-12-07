@@ -215,16 +215,23 @@ def test_room_area_grew_after_notch_removal(cfg):
 
 
 def test_furniture_not_regressed(cfg):
-    """AC-5：26 个家具仍被识别为 furniture，没有因为房间环换人而丢失。"""
+    """AC-5：25 个家具仍被识别为 furniture，没有因为房间环换人而丢失。
+
+    基线从 26 降到 25（2026-12-07）：拼环会把「一条矩形轮廓 + 中间一条分隔线」
+    解析成一个 2.5 m² 的併合环（= 两块 1.25 m² 之和），它和两块子区域同时进了
+    家具表，等于同一片桌面算了三遍。`_drop_composite_rings` 现在剔除这种併合环，
+    所以是 25。产品口径是「一块最小区域一件家具」，与 208 那张十字桌按 4 张桌算
+    是同一把尺。
+    """
     ir = parse_dxf(str(ROOM_DXF), cfg)
     assert ir["_meta"]["rooms"] == 1, f"房间数变了：{ir['_meta']}"
-    assert ir["_meta"]["furniture"] == 26, f"家具数变了：{ir['_meta']}"
+    assert ir["_meta"]["furniture"] == 25, f"家具数变了：{ir['_meta']}"
     assert ir["_meta"]["rooms_with_sawtooth"] == 0, f"仍有带锯齿的房间：{ir['_meta']}"
     room = _main_room(ir)
-    assert len(room["furniture"]) == 26
+    assert len(room["furniture"]) == 25
     furn_spaces = [s for s in ir["storeys"][0]["spaces"]
                    if s["name"].startswith("家具_")]
-    assert len(furn_spaces) == 26
+    assert len(furn_spaces) == 25
 
 
 def test_furniture_inside_room_and_not_crossing(cfg):
@@ -314,4 +321,4 @@ def test_smooth_alone_fixes_sawtooth(cfg):
     assert count_short_edges(room["polygon"], SAW_EDGE_M) == 0, \
         f"仅平滑时仍有锯齿：{room['id']} 顶点={len(room['polygon'])}"
     assert ir["_meta"]["room_notches_removed"] >= 1
-    assert ir["_meta"]["furniture"] == 26
+    assert ir["_meta"]["furniture"] == 25  # 26 → 25：併合环被剔除，见 test_furniture_not_regressed

@@ -21,11 +21,16 @@ def _main_room(ir: dict) -> dict:
 
 
 def test_real_dxf_furniture_records_are_traceable():
-    """真实基线的 26 件家具必须带完整的执行前字段。"""
+    """真实基线的 25 件家具必须带完整的执行前字段。
+
+    基线 26 → 25（2026-12-07）：拼环把「矩形轮廓 + 中间分隔线」解析成一个
+    2.5 m² 的併合环（= 两块 1.25 之和），与两块子区域一起进了家具表。
+    `_drop_composite_rings` 剔除併合环后是 25，与「一块最小区域一件家具」一致。
+    """
     ir = parse_dxf(str(ROOM_DXF), ParseConfig.from_json(str(CFG)))
     room = _main_room(ir)
 
-    assert len(room["furniture"]) == 26
+    assert len(room["furniture"]) == 25
     for furniture in room["furniture"]:
         assert furniture["room_id"] == room["id"]
         assert furniture["id"]
