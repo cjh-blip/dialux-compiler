@@ -155,7 +155,12 @@ def _ch_import_luminaire(params: Dict[str, Any], emit: Any,
 
 def _ch_place_luminaire_at(params: Dict[str, Any], emit: Any,
                            cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
-    """按显式坐标逐盏落灯（不排队列、不靠自动排布）。"""
+    """按显式坐标逐盏落灯（不排队列、不靠自动排布）。
+
+    给了 ``evo`` 就按坐标去重：工程里已有的灯先抵掉，只补缺的。
+    这不是"可选优化"——落灯是**加法**，不清场，重跑一次就多一套灯
+    （run-7cc4c7f161 的 56 盏 = 28 原有 + 28 又落一遍）。
+    """
     from src.executor.uia.place_at import place_luminaires_at, place_at_succeeded
 
     placements = params.get("placements")
@@ -163,19 +168,26 @@ def _ch_place_luminaire_at(params: Dict[str, Any], emit: Any,
         raise ValueError(
             "缺参数 placements（落灯清单，每条 {x,y,z[,rot_z,prototype]}，单位米/度）")
     save = params.get("save")
+    evo = str(params.get("evo") or "").strip() or None
     events = place_luminaires_at(
         placements,
+        evo=evo,
+        skip_existing=bool(evo),
         save=True if save is None else bool(save),
         cancel_check=cancel,
         on_step=emit,
     )
     ok = place_at_succeeded(events)
     units = [e for e in events if e.name[:1] == "p" and e.name[1:].isdigit()]
+    already = sum(1 for e in events
+                  if e.name[:1] == "x" and e.name[1:].isdigit())
     data = {
         "steps": len(events),
         "requested": len(placements),
         "placed": sum(1 for e in units if e.ok),
         "failed": sum(1 for e in units if not e.ok),
+        "already": already,
+        "deduped": bool(evo),
         "save": True if save is None else bool(save),
     }
     return ok, data, "" if ok else _events_err(events)

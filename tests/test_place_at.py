@@ -527,3 +527,124 @@ def test_ps1_marks_each_risky_step_before_it_calls_into_uia() -> None:
         assert src.index(mark) < src.index(call), f"{mark} 必须在 {call} 之前"
 
     assert "StatePath" in src, "驱动必须接收打点文件路径"
+
+
+# ------------------------------------------------- 落前去重：幂等重跑（2026-12-07）
+
+#: 为什么要这几条：落灯是**加法**，脚本里零处 delete。重跑一次就多一套灯
+#: （run-7cc4c7f161 的 56 盏 = 28 原有 + 28 又落一遍），而下游数量校验只看
+#: 总数，分不清「图纸 28 盏」和「两遍各 28 盏」。去重必须发生在**落之前**。
+
+def test_partition_matches_same_position_and_keeps_the_rest() -> None:
+    rows = [
+        {"x": 1.0, "y": 2.0, "z": 4.0, "prototype": ""},
+        {"x": 5.0, "y": 6.0, "z": 4.0, "prototype": ""},
+    ]
+    todo, skipped = place_at_mod.partition_existing(rows, [(1.0, 2.0, 4.0)])
+    assert [r["x"] for r in todo] == [5.0]
+    assert [r["x"] for r in skipped] == [1.0]
+
+
+def test_partition_tolerance_is_centimetres_not_metres() -> None:
+    """2 cm 内算同一盏；差 5 cm 是另一盏——放宽会把相邻的灯静默吞掉。"""
+    rows = [
+        {"x": 1.00, "y": 2.00, "z": 4.0},
+        {"x": 1.05, "y": 2.00, "z": 4.0},
+    ]
+    todo, skipped = place_at_mod.partition_existing(rows, [(1.015, 2.0, 4.0)])
+    assert len(skipped) == 1 and len(todo) == 1
+    assert todo[0]["x"] == 1.05
+
+
+def test_partition_respects_multiplicity() -> None:
+    """清单里同一位置两盏（叠装），工程里只有一盏时仍要补第二盏。"""
+    rows = [{"x": 1.0, "y": 2.0, "z": 4.0}] * 2
+    todo, skipped = place_at_mod.partition_existing(rows, [(1.0, 2.0, 4.0)])
+    assert len(skipped) == 1 and len(todo) == 1
+
+
+def test_skip_all_never_starts_powershell(monkeypatch) -> None:
+    """全部已在工程里：一盏都不用落，也不该去动 DIALux（不会有半成品）。"""
+    monkeypatch.setattr(place_at_mod, "existing_positions",
+                        lambda evo: [(1.0, 2.0, 4.0), (3.0, 4.0, 4.0)])
+
+    def boom(*a, **k):
+        raise AssertionError("全都在，不该启动 PowerShell")
+
+    monkeypatch.setattr(subprocess, "Popen", boom)
+    events = place_luminaires_at(
+        [{"x": 1.0, "y": 2.0, "z": 4.0}, {"x": 3.0, "y": 4.0, "z": 4.0}],
+        evo="x.evo", skip_existing=True)
+
+    assert place_at_succeeded(events) is True
+    assert [e.name for e in events if e.name[:1] == "x"] == ["x1", "x2"]
+    assert [e.name for e in events if _UNIT_RE.match(e.name)] == []
+    done = [e for e in events if e.name == "place-done"][0]
+    assert "placed=0/2" in done.detail and "skipped=2" in done.detail
+
+
+def test_partial_overlap_places_only_the_delta(monkeypatch) -> None:
+    """工程里已有 2 盏、清单 3 盏：只把缺的那 1 盏写进 plan。"""
+    monkeypatch.setattr(place_at_mod, "existing_positions",
+                        lambda evo: [(1.0, 2.0, 4.0), (3.0, 4.0, 4.0)])
+    seen: dict = {}
+
+    class _FakeProc:
+        stdout = iter(["STEP p1 ok\n", "STEP place-done ok\n"])
+        stderr = None
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            return None
+
+    def fake_popen(cmd, **kwargs):
+        plan_path = Path(cmd[cmd.index("-PlanPath") + 1])
+        seen["plan"] = json.loads(plan_path.read_text(encoding="utf-8"))
+        return _FakeProc()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    events = place_luminaires_at(
+        [{"x": 1.0, "y": 2.0, "z": 4.0},
+         {"x": 3.0, "y": 4.0, "z": 4.0},
+         {"x": 9.0, "y": 9.0, "z": 4.0}],
+        evo="x.evo", skip_existing=True)
+
+    assert [p["x"] for p in seen["plan"]["placements"]] == [9.0]
+    assert place_at_succeeded(events) is True
+    # 跳过的盏仍留在事件流里，壳侧靠它记账
+    assert len([e for e in events if e.name[:1] == "x"]) == 2
+
+
+def test_skip_existing_without_evo_is_refused(monkeypatch) -> None:
+    """要去重却不给工程：拒绝，不退回盲落。"""
+    called = {"n": 0}
+
+    def fake_popen(*a, **k):
+        called["n"] += 1
+        raise AssertionError("不该启动")
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    with pytest.raises(ValueError, match="需要 evo"):
+        place_luminaires_at([{"x": 0, "y": 0, "z": 4}], skip_existing=True)
+    assert called["n"] == 0
+
+
+def test_unreadable_evo_is_refused_not_ignored(monkeypatch) -> None:
+    """读不出工程时不能「当作没有灯」照落——那正是重复落灯的成因。"""
+    def boom(evo):
+        raise FileNotFoundError(evo)
+
+    monkeypatch.setattr(place_at_mod, "existing_positions", boom)
+    with pytest.raises(RuntimeError, match="读不出工程里已有的灯"):
+        place_luminaires_at([{"x": 0, "y": 0, "z": 4}],
+                            evo="missing.evo", skip_existing=True)
+
+
+def test_real_action_passes_evo_through() -> None:
+    """壳给的 evo 必须一路传到 dc：断了就退回盲落，前面所有守卫都白设。"""
+    src = (REPO / "scripts" / "real_action.py").read_text(encoding="utf-8")
+    assert 'params.get("evo")' in src
+    assert "skip_existing=bool(evo)" in src
+    assert '"already": already' in src

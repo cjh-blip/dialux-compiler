@@ -37,7 +37,7 @@ import subprocess
 import tempfile
 import threading
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .driver import StepEvent, _parse
 from src.core.env import powershell_exe, resource_path
@@ -53,6 +53,13 @@ BASE_TIMEOUT_S = 90
 
 #: 单盏步骤名形如 p1/p2/...；必须与 plan/place-done 区分开。
 _UNIT_RE = re.compile(r"^p(\d+)$")
+#: 去重时\"已存在\"的步骤名形如 x1/x2/...；不参与落灯盏数统计。
+_SKIP_RE = re.compile(r"^x(\d+)$")
+
+#: 判定\"工程里已有灯\"与清单同位的容差（米）。
+#: 2 cm 足够吸收 DIALux 回写的舍入，又不会把相邻两张桌误判成一盏。
+#: 不放宽到 0.1 m：那会把\"差 10 cm 的两盏\"当成同一盏，等于静默丢灯。
+POSITION_TOL_M = 0.02
 
 #: 判定"这是我们起的那个解释器"的命令行特征。宁可漏杀也不能误杀：
 #: 只有命令行同时像解释器、又带着本脚本名，才认作孤儿。
@@ -187,9 +194,52 @@ def normalize(placements: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return sorted(rows, key=lambda r: r["prototype"])
 
 
+def existing_positions(evo: str | Path) -> List[Tuple[float, float, float]]:
+    """读工程里每盏灯的**绝对**坐标（`.evo` 未保存时读到的是上一次落盘的状态）。"""
+    from src.executor.evo_inspect import luminaires
+
+    return [tuple(float(v) for v in row["absolute"]) for row in luminaires(evo)]
+
+
+def partition_existing(
+    rows: Iterable[Dict[str, Any]],
+    existing: Iterable[Iterable[float]],
+    *,
+    tol: float = POSITION_TOL_M,
+) -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """把清单拆成「还要落」与「工程里已有」，按位置一一抵消。
+
+    为什么不是\"工程里已经有灯就整批判死\"：落灯中途超时（2026-12-03 三次都停在
+    第 22 盏）之后，工程里已有 22 盏，重跑一次本该只补 6 盏。整批拦下等于永远补不上，
+    整批重落又是 50 盏——两头都不对。按坐标抵消是唯一既幂等又不重复的路。
+
+    同一位置清单里有两盏（叠装）时，已有几盏就抵几盏，剩下的照落。
+    """
+    free = [tuple(float(v) for v in pos) for pos in existing]
+    todo: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, Any]] = []
+    for row in rows:
+        hit = -1
+        for i, pos in enumerate(free):
+            if (abs(row["x"] - pos[0]) <= tol
+                    and abs(row["y"] - pos[1]) <= tol
+                    and abs(row["z"] - pos[2]) <= tol):
+                hit = i
+                break
+        if hit < 0:
+            todo.append(row)
+        else:
+            free.pop(hit)
+            skipped.append(dict(row, matched_at=pos))
+    return todo, skipped
+
+
 def place_luminaires_at(
     placements: Iterable[Dict[str, Any]],
     *,
+    evo: Optional[str] = None,
+    skip_existing: bool = False,
+    match_tol: float = POSITION_TOL_M,
     process_name: str = "DIALux_x64",
     target_pid: int = 0,
     save: bool = True,
@@ -203,6 +253,11 @@ def place_luminaires_at(
         placements: 每条含 ``x/y/z``（米），可选 ``rot_z``（度）、``prototype``
             （DIALux 灯具目录里条目的名称子串，如 ``NPTLED351``）。``prototype``
             为空时用目录第一项——只在"工程里只有一种灯"时安全。
+        evo: 工程文件路径。``skip_existing=True`` 时**必须**给：只有它能回答
+            "工程里已经有哪些灯"。
+        skip_existing: 落灯前按坐标去重（幂等重跑）。工程读不出来时**拒绝执行**，
+            不退回"读不到就照落"——那正是重复落灯（56 盏）的成因。
+        match_tol: 判"同一位置"的容差（米），默认 2 cm。
         target_pid: 指定要驱动的 DIALux 进程。**只要可能存在多个实例就应传**；
             否则脚本按"最新启动且带主窗口"挑选，容易操作到别的工程上。
         save: 落完是否保存。批量落灯建议只在最后保存一次（默认 True）。
@@ -211,13 +266,56 @@ def place_luminaires_at(
         on_step: 每个 STEP 事件回调，用于流式进度。
 
     返回: StepEvent 列表。``place_at_succeeded(events)`` 判断是否全成。
-    抛 ValueError 当清单非法；FileNotFoundError 当 .ps1 缺失。
+    抛 ValueError 当清单非法或要去重却没给 evo；FileNotFoundError 当 .ps1 缺失；
+    RuntimeError 当要去重却读不出工程。
     """
     if not PLACE_PS1.exists():
         raise FileNotFoundError(f"落灯驱动脚本缺失：{PLACE_PS1}")
     rows = normalize(placements)
 
-    plan = {"placements": rows}
+    todo: List[Dict[str, Any]] = rows
+    skipped: List[Dict[str, Any]] = []
+    if skip_existing:
+        if not evo:
+            raise ValueError(
+                "skip_existing 需要 evo：不给工程文件就无从知道哪些灯已经在了。"
+                "拒绝盲落——重复落灯的 56 盏就是这么来的。")
+        try:
+            existing = existing_positions(evo)
+        except Exception as exc:  # noqa: BLE001 - 包成一句人话再抛
+            raise RuntimeError(
+                f"要去重但读不出工程里已有的灯：{evo}"
+                f"（{type(exc).__name__}: {exc}）；拒绝盲落") from exc
+        todo, skipped = partition_existing(rows, existing, tol=match_tol)
+        logger.info("落灯去重：清单 %d 盏，工程里已有 %d 盏同位置，需落 %d 盏",
+                    len(rows), len(skipped), len(todo))
+
+    events: List[StepEvent] = []
+    if skip_existing:
+        events.append(StepEvent(
+            "existing", "落前对账", True,
+            f"清单 {len(rows)} 盏，已有 {len(skipped)} 盏（跳过），需落 {len(todo)} 盏",
+            0.0))
+        for i, row in enumerate(skipped, 1):
+            ev = StepEvent(
+                f"x{i}", f"跳过第 {i} 盏（工程里已有）", True,
+                "already-at=%.3f,%.3f,%.3f" % (row["x"], row["y"], row["z"]), 0.0)
+            events.append(ev)
+            if on_step is not None:
+                on_step(ev)
+        if not todo:
+            # 全部已在工程里：一盏都不用落，也不该去动 DIALux。
+            for ev in (
+                StepEvent("save", "保存", True, "skipped(no-op：没有要落的灯)", 100.0),
+                StepEvent("place-done", "落灯收尾", True,
+                          f"placed=0/{len(rows)} skipped={len(skipped)}", 100.0),
+            ):
+                events.append(ev)
+                if on_step is not None:
+                    on_step(ev)
+            return events
+
+    plan = {"placements": todo}
     tmp = tempfile.NamedTemporaryFile(
         "w", suffix=".json", delete=False, encoding="utf-8")
     mark = tempfile.NamedTemporaryFile(
@@ -245,11 +343,11 @@ def place_luminaires_at(
 
         budget = timeout_s
         if budget is None:
-            budget = BASE_TIMEOUT_S + PER_UNIT_TIMEOUT_S * len(rows)
+            budget = BASE_TIMEOUT_S + PER_UNIT_TIMEOUT_S * len(todo)
 
-        proto_count = len({r["prototype"] for r in rows})
+        proto_count = len({r["prototype"] for r in todo})
         logger.info("落灯驱动启动：%d 盏 / %d 种型号（save=%s）",
-                    len(rows), proto_count, save)
+                    len(todo), proto_count, save)
 
         try:
             proc = subprocess.Popen(
@@ -259,11 +357,10 @@ def place_luminaires_at(
         except OSError as exc:
             raise RuntimeError(f"起不了 PowerShell：{exc}") from exc
 
-        events: List[StepEvent] = []
         cancelled = False
         timed_out = {"hit": False}
         assert proc.stdout is not None
-        total_units = len(rows)
+        total_units = len(todo)
 
         def _kill_on_budget() -> None:
             # 读循环会一直阻塞在 readline 上，排在它后面的 `proc.wait(timeout=budget)`
@@ -369,12 +466,17 @@ def place_at_succeeded(events: List[StepEvent]) -> bool:
 
     **不接受"部分成功"**：少落一盏就意味着图纸灯位与实算不是同一个方案，
     下游数量校验会失败，这里提前判死比让它带病往下走安全。
+
+    例外只有一种：清单里的灯**全部**已在工程里（落前对账 ok、无 p 步），
+    这次本来就该一盏不落——那是幂等重跑的成功，不是"什么都没做"的成功。
+    只有 place-done 而没有对账步（工程里空空如也）仍然判失败。
     """
     if not events:
         return False
+    done = any(e.name == "place-done" and e.ok for e in events)
     units = [e for e in events if _UNIT_RE.match(e.name)]
     if not units:
-        return False
+        return done and any(e.name == "existing" and e.ok for e in events)
     if not all(e.ok for e in units):
         return False
-    return any(e.name == "place-done" and e.ok for e in events)
+    return done
