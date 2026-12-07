@@ -127,6 +127,28 @@ def _terminate_tree(proc) -> str:
     return "+".join(notes) if notes else "none"
 
 
+def _read_mark(path: Path, budget_s: float) -> str:
+    """读驱动脚本留下的"最后一步"，拼成一句人话；读不到就返回空串。
+
+    文件内容形如 ``p22.pos-write 412345``——标签 + 进入该步时的毫秒。
+    卡住时这就是唯一能指认现场的证据：STEP 流停在最后一条成功步，
+    真正没返回的那一步根本没机会 emit。
+    """
+    try:
+        raw = path.read_text(encoding="ascii", errors="replace").strip()
+    except OSError:
+        return ""
+    if not raw:
+        return ""
+    label, _, ms = raw.partition(" ")
+    label = label.strip()
+    if not label or not ms.strip().isdigit():
+        return ""
+    # 预算已到，说明从进入该步到现在都没再动过
+    stuck = max(0.0, budget_s - int(ms) / 1000.0)
+    return "最后一步 %s（进入后约 %.0fs 无进展）；" % (label, stuck)
+
+
 def normalize(placements: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """校验并规整落灯清单；任何非有限数值都直接拒绝，不做静默修正。
 
@@ -198,16 +220,23 @@ def place_luminaires_at(
     plan = {"placements": rows}
     tmp = tempfile.NamedTemporaryFile(
         "w", suffix=".json", delete=False, encoding="utf-8")
+    mark = tempfile.NamedTemporaryFile(
+        "w", suffix=".mark", delete=False, encoding="ascii")
+    plan_path: Optional[Path] = None
+    mark_path: Optional[Path] = None
     try:
         json.dump(plan, tmp, ensure_ascii=False)
         tmp.close()
         plan_path = Path(tmp.name)
+        mark.close()
+        mark_path = Path(mark.name)
 
         cmd = [
             powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-File", str(PLACE_PS1),
             "-PlanPath", str(plan_path),
             "-ProcessName", process_name,
+            "-StatePath", str(mark_path),
         ]
         if target_pid and int(target_pid) > 0:
             cmd += ["-TargetPid", str(int(target_pid))]
@@ -299,9 +328,11 @@ def place_luminaires_at(
             logger.error("落灯驱动超时 %ds，进程仍在（已补杀一次）", budget)
         if timed_out["hit"]:
             placed = sum(1 for e in events if _UNIT_RE.match(e.name) and e.ok)
+            where = _read_mark(mark_path, budget)
             events.append(StepEvent(
                 "timeout", "落灯超时", False,
-                f"超时 {budget}s 已中止；步骤流里落成 {placed}/{total_units} 盏，"
+                f"超时 {budget}s 已中止；{where}"
+                f"步骤流里落成 {placed}/{total_units} 盏，"
                 "工程里到底几盏要看保存后的 .evo",
                 99.0))
         # 进程还活着时绝不能 read()：没有 EOF 的管道会把它变成第二个阻塞点，
@@ -324,10 +355,13 @@ def place_luminaires_at(
                 events[-1].progress if events else 0.0))
         return events
     finally:
-        try:
-            plan_path.unlink()
-        except OSError:
-            pass
+        for p in (plan_path, mark_path):
+            if p is None:
+                continue
+            try:
+                p.unlink()
+            except OSError:
+                pass
 
 
 def place_at_succeeded(events: List[StepEvent]) -> bool:

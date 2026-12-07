@@ -26,6 +26,7 @@ from src.executor.uia.driver import StepEvent
 from src.executor.uia.place_at import (
     PLACE_PS1,
     _UNIT_RE,
+    _read_mark,
     normalize,
     place_at_succeeded,
     place_luminaires_at,
@@ -430,3 +431,99 @@ def test_stderr_is_not_read_while_the_process_is_still_alive(monkeypatch) -> Non
 
     events = place_luminaires_at([{"x": 0, "y": 0, "z": 4}])
     assert place_at_succeeded(events) is True
+
+
+# ------------------------------------------------------------------ 打点：卡住时指认现场
+
+def test_read_mark_turns_the_last_line_into_a_sentence(tmp_path) -> None:
+    """驱动写的是一行 `label 毫秒`；这里要变成「哪一步、多久没动」。"""
+    p = tmp_path / "m.mark"
+    p.write_text("p22.pos-write 300000", encoding="ascii")
+
+    text = _read_mark(p, 426)
+
+    assert "p22.pos-write" in text
+    assert "126s" in text
+
+
+def test_read_mark_returns_nothing_when_there_is_nothing_to_say(tmp_path) -> None:
+    empty = tmp_path / "empty.mark"
+    empty.write_text("", encoding="ascii")
+    garbage = tmp_path / "bad.mark"
+    garbage.write_text("no-number-here", encoding="ascii")
+
+    assert _read_mark(empty, 426) == ""
+    assert _read_mark(garbage, 426) == ""
+    assert _read_mark(tmp_path / "missing.mark", 426) == ""
+
+
+def test_state_path_is_passed_and_the_file_is_cleaned_up(monkeypatch) -> None:
+    """打点文件必须真的交给驱动，跑完必须删掉——不留垃圾。"""
+    seen: dict = {}
+
+    class _P:
+        stdout = iter(["STEP p1 ok\n", "STEP place-done ok\n"])
+        stderr = None
+
+        def poll(self):
+            return 0
+
+        def wait(self, timeout=None):
+            return 0
+
+        def kill(self):
+            return None
+
+    def fake_popen(cmd, **kwargs):
+        path = Path(cmd[cmd.index("-StatePath") + 1])
+        seen["path"] = path
+        seen["existed"] = path.is_file()
+        return _P()
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    place_luminaires_at([{"x": 0, "y": 0, "z": 4}])
+
+    assert seen["existed"] is True
+    assert not seen["path"].exists(), "跑完还留着 .mark 就是垃圾"
+
+
+def test_timeout_detail_names_the_step_that_hung(monkeypatch) -> None:
+    """超时回执要说出「停在哪一步」，否则 600 s 等完还是不知道。"""
+    stop = threading.Event()
+
+    def fake_popen(cmd, **kwargs):
+        path = Path(cmd[cmd.index("-StatePath") + 1])
+        path.write_text("p22.pos-write 0", encoding="ascii")
+        return _Proc([], stop, alive=False)
+
+    monkeypatch.setattr(place_at_mod, "_taskkill", lambda pid: (stop.set(), True)[1])
+    monkeypatch.setattr(place_at_mod, "_children_with_cmdline", lambda pid: [])
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    _budget(monkeypatch, 0.05)
+
+    events = place_luminaires_at([{"x": 0, "y": 0, "z": 4}])
+
+    detail = [e for e in events if e.name == "timeout"][0].detail
+    assert "p22.pos-write" in detail
+
+
+def test_ps1_marks_each_risky_step_before_it_calls_into_uia() -> None:
+    """打点必须写在调用**之前**，否则卡住时文件里还是上一步。
+
+    这一条只能静态钉：真机上"卡在某一调用"不是每次都能复现。
+    """
+    src = PLACE_PS1.read_text(encoding="utf-8")
+
+    pairs = [
+        ("$tag + '.drawpoint'", "$dp = ById 'aid_DrawPoint'"),
+        ("$tag + '.click'", "[PL.U]::SetCursorPos"),
+        ("$tag + '.dialogs'", "[void](AnswerDialogs)"),
+        ("$tag + '.pos-read'", "ById 'PositionVectorControl_X'"),
+        ("$tag + '.pos-write'", "SetValText $xEl"),
+        ("save.button", "$saveBtn.GetCurrentPattern"),
+    ]
+    for mark, call in pairs:
+        assert mark in src, f"缺打点：{mark}"
+        assert src.index(mark) < src.index(call), f"{mark} 必须在 {call} 之前"
+
+    assert "StatePath" in src, "驱动必须接收打点文件路径"

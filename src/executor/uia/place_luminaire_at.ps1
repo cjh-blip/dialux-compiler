@@ -16,12 +16,31 @@ param(
     [string]$ProcessName = 'DIALux_x64',
     [int]$TargetPid = 0,
     [int]$TimeoutMs = 8000,
-    [switch]$Save
+    [switch]$Save,
+    [string]$StatePath = ''
 )
 
 $ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+
+# ---------------- where-are-we marks ----------------
+# One line, overwritten in place: "<label> <ms since start>".
+# Written BEFORE each risky UIA call, so if the call never returns the file
+# still holds the label of the step that hung. Nothing goes to stdout: the
+# STEP stream is a contract, and a heartbeat every 200 ms would drown it.
+# Python reads this file only after a timeout, then deletes it.
+$script:MarkPath = $StatePath
+$script:MarkT0 = [System.Diagnostics.Stopwatch]::StartNew()
+function Mark([string]$label) {
+    if ([string]::IsNullOrEmpty($script:MarkPath)) { return }
+    try {
+        $line = $label + ' ' + $script:MarkT0.ElapsedMilliseconds
+        [System.IO.File]::WriteAllText(
+            $script:MarkPath, $line, [System.Text.Encoding]::ASCII)
+    } catch { }
+}
+Mark 'boot'
 
 if (-not ([System.Management.Automation.PSTypeName]'PL.U').Type) {
 Add-Type @"
@@ -144,15 +163,18 @@ if ($placements.Count -eq 0) { Fail 'plan' 'no-placements' }
 Emit 'plan' 'ok' ("count=" + $placements.Count)
 
 # ---------------- enter the luminaire tool ----------------
+Mark 'nav.construction'
 $cm = ById 'MenuGotoConstructionMode' 4000
 if ($cm -eq $null) { Fail 'nav' 'construction-menu-missing' }
 try { $cm.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse() } catch { }
 $cm.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand()
 Start-Sleep -Milliseconds 700
+Mark 'nav.luminaire-tool'
 $lumTool = ById 'MenuGotoShowLuminaireArrangementTool' 3000
 if ($lumTool -eq $null) { Fail 'nav' 'luminaire-menu-item-missing' }
 $lumTool.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
 Start-Sleep -Milliseconds 1800
+Mark 'nav.tool-active'
 if ((ById 'aid_DrawPoint' 4000) -eq $null) { Fail 'nav' 'luminaire-tool-not-active' }
 Emit 'nav' 'ok'
 
@@ -227,6 +249,7 @@ function SelectPrototype([string]$want) {
         return $false
     }
     try {
+        Mark 'proto.select'
         $found.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
         Start-Sleep -Milliseconds 1100
     } catch { }
@@ -254,6 +277,7 @@ for ($i = 0; $i -lt $placements.Count; $i++) {
         $currentProto = $want
     }
 
+    Mark ($tag + '.drawpoint')
     $dp = ById 'aid_DrawPoint' 3000
     if ($dp -eq $null) { Emit $tag 'fail' 'drawpoint-missing'; continue }
     try { $dp.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { }
@@ -263,18 +287,22 @@ for ($i = 0; $i -lt $placements.Count; $i++) {
     $f = (($i % 9) / 10.0)
     $px = [int]($rect.X + ($rect.Width * (0.25 + $f * 0.30)))
     $py = [int]($rect.Y + ($rect.Height * (0.35 + $f * 0.20)))
+    Mark ($tag + '.click')
     [void][PL.U]::SetCursorPos($px, $py)
     Start-Sleep -Milliseconds 130
     [PL.U]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
     [PL.U]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
     Start-Sleep -Milliseconds 1400
+    Mark ($tag + '.dialogs')
     [void](AnswerDialogs)
 
+    Mark ($tag + '.pos-read')
     $xEl = ById 'PositionVectorControl_X' 2500
     if ($xEl -eq $null) { Emit $tag 'fail' 'position-controls-missing'; continue }
     $yEl = ById 'PositionVectorControl_Y' 1500
     $zEl = ById 'PositionVectorControl_Z' 1500
 
+    Mark ($tag + '.pos-write')
     $okX = SetValText $xEl ([string]$p.x)
     $okY = SetValText $yEl ([string]$p.y)
     $okZ = SetValText $zEl ([string]$p.z)
@@ -287,6 +315,7 @@ for ($i = 0; $i -lt $placements.Count; $i++) {
         if ($rEl -ne $null) { [void](SetValText $rEl ([string]$rotZ)) }
     }
 
+    Mark ($tag + '.readback')
     $nameEl = ById 'ArrangementObjectName' 1200
     $gotName = ReadVal $nameEl
     $rx = ReadVal $xEl; $ry = ReadVal $yEl; $rz = ReadVal $zEl
@@ -312,9 +341,12 @@ if ($Save) {
     $saveBtn = ById 'Save' 3500
     if ($saveBtn -eq $null) { Fail 'save' 'save-button-missing' }
     try {
+        Mark 'save.button'
         $saveBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
         Start-Sleep -Milliseconds 3200
+        Mark 'save.dialogs'
         [void](AnswerDialogs)
+        Mark 'save.done'
         Emit 'save' 'ok' ''
     } catch {
         Emit 'save' 'fail' ('invoke-error:' + $_.Exception.Message)
