@@ -546,14 +546,25 @@ def test_partition_matches_same_position_and_keeps_the_rest() -> None:
 
 
 def test_partition_tolerance_is_centimetres_not_metres() -> None:
-    """2 cm 内算同一盏；差 5 cm 是另一盏——放宽会把相邻的灯静默吞掉。"""
+    """5 cm 内算同一盏；差 10 cm 是另一盏——放宽会把相邻的灯静默吞掉。"""
     rows = [
         {"x": 1.00, "y": 2.00, "z": 4.0},
-        {"x": 1.05, "y": 2.00, "z": 4.0},
+        {"x": 1.10, "y": 2.00, "z": 4.0},
     ]
-    todo, skipped = place_at_mod.partition_existing(rows, [(1.015, 2.0, 4.0)])
+    todo, skipped = place_at_mod.partition_existing(rows, [(1.02, 2.0, 4.0)])
     assert len(skipped) == 1 and len(todo) == 1
-    assert todo[0]["x"] == 1.05
+    assert todo[0]["x"] == 1.10
+
+
+def test_z_rounding_does_not_break_dedupe() -> None:
+    """真机实测：.evo 里 z=4.0，图纸写 3.98。差 2 cm 是舍入，必须仍判同一盏。
+
+    2026-12-07 撞到的坑：容差卡 2 cm 时 4.0-3.98=0.020000000000000018 > 0.02，
+    去重整批失效，等于又退回「重跑多一套灯」。
+    """
+    rows = [{"x": 0.9455, "y": 7.091, "z": 3.98}]
+    todo, skipped = place_at_mod.partition_existing(rows, [(0.945, 7.091, 4.0)])
+    assert len(skipped) == 1 and not todo
 
 
 def test_partition_respects_multiplicity() -> None:
