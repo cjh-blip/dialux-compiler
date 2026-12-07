@@ -35,6 +35,8 @@ WALL_ARC_RADIUS_M = 1.5
 ARC_RING_MIN_AREA_M2 = 2.0
 #: 「墙线环」（关掉 T 形分割拼出的房间轮廓）在 Room.layer 上的标记
 WALL_RING_LAYER = "WALL-RING"
+#: 「面环」（平面图面遍历得到的、被内部线分隔出来的最小区域）在 Room.layer 上的标记
+FACE_RING_LAYER = "FACE-RING"
 
 #: 量级兜底时，替换后的图纸整体跨度必须落在这个带内（米）。
 #: 下限 2 m：再小就不是一间房的平面图了。上限 500 m：再大就不是室内图了。
@@ -490,6 +492,33 @@ def extract_rooms(doc: ezdxf.document.Drawing, cfg: ParseConfig) -> List[Room]:
             n_wall_kept += 1
         logger.info("墙线环 pass：分支 B %d 环；分支 B2 %d 环 → 收房间候选 %d 个",
                     len(polygons_b), len(polygons_w), n_wall_kept)
+
+    # 分支 B3（面 pass）：平面图的**面**——被内部线分隔出来的每个最小区域。
+    #
+    # 为什么加这一路：分支 B 的 DFS 只返回它第一次撞上的闭合路径。一块区域被内部线
+    # 劈开时（208 那张 2.8×2.8 十字桌面被两条中线分成 4 块、相邻矩形桌被一条分隔线
+    # 分成两半），DFS 会绕外圈走一整圈再沿内线走回来：面积正负抵消成 0，整块消失；
+    # 或者面积等于两块之和，多出一块盖住空气的面（实测 2.79 m² 併合环、3.66 m² 跑到
+    # 房间外的怪环）。面遍历按夹角顺序走，每个有界面只走一次，两个毛病都没有。
+    #
+    # 只收家具量级（≤ FURNITURE_AREA_M2）：房间量级的面会把一间房按内墙拆成好几块，
+    # 那是房间该处理的事，不在这里掺和。
+    from ._chain import extract_faces_from_line_arc, polygon_area as _face_area
+
+    n_face_kept = 0
+    for idx, (poly_mm, handles_note, max_arc_r) in enumerate(
+            extract_faces_from_line_arc(doc=doc, edge_layers=edge_layers,
+                                        join_tolerance_mm=cfg.join_tolerance_mm)):
+        poly_m = _to_m_poly(poly_mm)
+        fa = _face_area(poly_m)
+        if not (MIN_AREA_M2 <= fa <= FURNITURE_AREA_M2):
+            continue
+        rid = f"FACERING_{idx:03d}_{handles_note or ''}"
+        rooms.append(Room(id=rid, name=rid, polygon=poly_m, layer=FACE_RING_LAYER,
+                          closed=True, max_arc_radius=to_m(max_arc_r)))
+        n_face_kept += 1
+    logger.info("面 pass：收面环候选 %d 个（家具量级 %.2f~%.2f m²）",
+                n_face_kept, MIN_AREA_M2, FURNITURE_AREA_M2)
 
     # 去重 + 可选 auto_close
     rooms = dedup_rooms(rooms, rel_tol_centroid=1e-3, rel_tol_area=5e-2,
