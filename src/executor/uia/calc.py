@@ -40,6 +40,7 @@ def calculate(
     process_name: str = "DIALux_x64",
     timeout_s: int = 900,
     calc_button_id: str = "",
+    target_pid: int = 0,
     cancel_check: Optional[callable] = None,
     on_step: Optional[callable] = None,
 ) -> List[StepEvent]:
@@ -54,6 +55,8 @@ def calculate(
     ]
     if calc_button_id:
         cmd += ["-CalcButtonId", calc_button_id]
+    if target_pid and int(target_pid) > 0:
+        cmd += ["-TargetPid", str(int(target_pid))]
     try:
         proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

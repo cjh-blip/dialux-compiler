@@ -142,7 +142,8 @@ def _ch_import_luminaire(params: Dict[str, Any], emit: Any,
     ies = params.get("ies")
     if not ies:
         raise ValueError("缺参数 ies（要导入的 IES/LDT/GLDF 文件路径）")
-    events = import_luminaire(ies, cancel_check=cancel, on_step=emit)
+    events = import_luminaire(ies, target_pid=int(params.get("target_pid") or 0),
+                              cancel_check=cancel, on_step=emit)
     ok = import_succeeded(events)
     # verified 恒为 False：DIALux 不回报导入是否被接受（2026-11-26 实测，
     # 见 docs/ 与 luminaire.py 的 import_succeeded 注释）。调用方要用"能不能
@@ -174,6 +175,7 @@ def _ch_place_luminaire_at(params: Dict[str, Any], emit: Any,
         evo=evo,
         skip_existing=bool(evo),
         save=True if save is None else bool(save),
+        target_pid=int(params.get("target_pid") or 0),
         cancel_check=cancel,
         on_step=emit,
     )
@@ -379,7 +381,8 @@ def _ch_export_report(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[b
     ids = params.get("ids") or {}
     if not isinstance(ids, dict):
         raise ValueError("参数 ids 必须是对象（控件 id 逃生舱：report.ps1 是骨架，首跑用它钉 id）")
-    events = export_report(pdf, cancel_check=cancel, on_step=emit,
+    events = export_report(pdf, target_pid=int(params.get("target_pid") or 0),
+                           cancel_check=cancel, on_step=emit,
                            **{str(k): str(v) for k, v in ids.items()})
     ok = _ev_ok(events)
     data: Dict[str, Any] = {"steps": len(events), "pdf": str(pdf)}
@@ -454,6 +457,7 @@ def _ch_calculate(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool,
         process_name=str(params.get("process_name") or "DIALux_x64"),
         timeout_s=int(params.get("timeout_s") or 900),
         calc_button_id=str(params.get("calc_button_id") or ""),
+        target_pid=int(params.get("target_pid") or 0),
         cancel_check=cancel,
         on_step=emit,
     )

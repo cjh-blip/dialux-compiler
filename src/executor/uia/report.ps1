@@ -31,7 +31,9 @@ param(
     [string]$PrinterComboId = '',
     [string]$FileNameId = '',
     [string]$SaveButtonId = '',
-    [string]$BreadCrumbPath = ''   # 13th batch: breadcrumb file for ARMED/STAGE/HEART/FACE (empty = %TEMP% default)
+    [string]$BreadCrumbPath = '',   # 13th batch: breadcrumb file for ARMED/STAGE/HEART/FACE (empty = %TEMP% default)
+    # >0 = operate on exactly this process (WMI-launched evo has MainWindowHandle=0)
+    [int]$TargetPid = 0
 )
 $ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName UIAutomationClient
@@ -1030,9 +1032,13 @@ function Read-W32PrinterList([IntPtr]$h, [string[]]$kids, [string]$pinId) {
 }
 
 # ------------------------------------------------------------------ context
-$proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
-        Where-Object { $_.MainWindowHandle -ne 0 } |
-        Sort-Object StartTime -Descending | Select-Object -First 1
+if ($TargetPid -gt 0) {
+    $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
+} else {
+    $proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
+            Where-Object { $_.MainWindowHandle -ne 0 } |
+            Sort-Object StartTime -Descending | Select-Object -First 1
+}
 if ($proc -eq $null) { Fail 'report-mode' 'no-window-process' }
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $pc = New-Object System.Windows.Automation.PropertyCondition(

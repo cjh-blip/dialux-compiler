@@ -16,7 +16,9 @@
 param(
     [string]$ProcessName = 'DIALux_x64',
     [int]$CalcTimeoutMs = 600000,
-    [string]$CalcButtonId = ''
+    [string]$CalcButtonId = '',
+    # >0 = operate on exactly this process (WMI-launched evo has MainWindowHandle=0)
+    [int]$TargetPid = 0
 )
 $ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName UIAutomationClient
@@ -30,11 +32,15 @@ function Fail([string]$name, [string]$detail) {
     exit 1
 }
 
-$proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
-        Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-if ($proc -eq $null) {
-    $cands = @(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue)
-    if ($cands.Count -gt 0) { $proc = $cands | Select-Object -First 1 }
+if ($TargetPid -gt 0) {
+    $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
+} else {
+    $proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
+            Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if ($proc -eq $null) {
+        $cands = @(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue)
+        if ($cands.Count -gt 0) { $proc = $cands | Select-Object -First 1 }
+    }
 }
 if ($proc -eq $null) { Fail 'calc-win' 'no-dialux-process' }
 
