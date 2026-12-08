@@ -52,3 +52,4 @@ analysis-reports/
 # === Vibe governed runtime（运行时产物，不入库）===
 .vibeskills/
 outputs/
+work/
