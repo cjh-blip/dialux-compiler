@@ -131,3 +131,60 @@ def test_face_of_a_stub_dead_end_keeps_full_area():
     faces = extract_faces_from_line_arc(doc, {"0"}, join_tolerance_mm=0.5)
     assert len(faces) == 1
     assert math.isclose(polygon_area(faces[0][0]), 6e6, rel_tol=1e-9)
+
+
+# ---------- 量化边界翻转（2026-12-08，208 真实坐标的浮点噪声） ----------
+
+#: 十字桌在真实 DXF 里的原始坐标（cm，含浮点噪声）。注意 218.9999999999999 /
+#: 303.9999999999999 这类值：四舍五入到 2 mm 网格时，219.0 落在格点 220、
+#: 218.9999… 落在格点 218 —— 本应重合的两点被拆开，拓扑断开。
+TABLE_LINES_NOISY_CM = [
+    ((24.00000000000006, 262.0), (24.00000000000006, 262.0)),
+    ((109.0000000000001, 347.0), (109.0000000000001, 347.0)),
+    ((109.0000000000001, 347.0), (218.9999999999999, 347.0)),
+    ((303.9999999999999, 262.0), (303.9999999999998, 152.0)),
+    ((218.9999999999999, 67.00000000000007), (109.0, 67.00000000000006)),
+    ((24.00000000000001, 262.0), (24.00000000000001, 152.0)),
+    ((303.9999999999999, 207.0), (24.0, 207.0)),
+    ((164.0, 347.0), (164.0, 67.00000000000006)),
+]
+TABLE_ARCS_NOISY_CM = [
+    (24.0000000000001, 346.9999999999999, 84.99999999999994, 269.9999999999999, 3.83e-14),
+    (303.9999999999999, 346.9999999999999, 84.99999999999994, 180.0, 270.0),
+    (24.0000000000001, 67.00000000000006, 84.99999999999994, 0.0, 90.00000000000006),
+    (303.9999999999999, 67.00000000000006, 84.99999999999994, 90.00000000000001, 180.0),
+]
+
+
+def _noisy_table_doc():
+    doc = ezdxf.new()
+    msp = doc.modelspace()
+    for (x0, y0), (x1, y1) in TABLE_LINES_NOISY_CM:
+        msp.add_line((x0, y0), (x1, y1), dxfattribs={"layer": "0"})
+    for cx, cy, r, a0, a1 in TABLE_ARCS_NOISY_CM:
+        msp.add_arc((cx, cy), r, a0, a1, dxfattribs={"layer": "0"})
+    return doc
+
+
+def test_noisy_table_keeps_four_faces_at_2mm_tolerance():
+    """量化边界翻转回归：容差 2.0 mm 下十字桌也必须是 4 个面。
+
+    修复前：右上角的线端 218.9999999999999 与弧端 219.0 被四舍五入拆到 218/220
+    两个格点 → 该角断开 → 4 个面塌成 1 个（真实 208 因此只认到 1/4 张桌）。
+    修法：_build_edges 建边前先做端点聚类（距离 ≤ tol 并进同一格点）。
+    """
+    for tol in (0.5, 2.0):
+        faces = extract_faces_from_line_arc(_noisy_table_doc(), {"0"},
+                                            join_tolerance_mm=tol)
+        assert len(faces) == 4, f"tol={tol} 下面数 {len(faces)}，期望 4"
+        areas = sorted(round(polygon_area(p) / 1e4, 3) for p, _n, _r in faces)
+        for a in areas:
+            assert math.isclose(a, 1.394, rel_tol=0.01), f"模块面积 {a} ≠ 1.394：{areas}"
+
+
+def test_noisy_table_rings_are_not_degenerate_at_2mm_tolerance():
+    """同一回归的另一半：DFS 拼环在 2.0 mm 下也不能只吐 0 面积退化环。"""
+    rings = extract_rings_from_line_arc(_noisy_table_doc(), {"0"}, 2.0, 4.0)
+    areas = sorted(round(polygon_area(p) / 1e4, 3) for p, _n, _r in rings)
+    assert any(math.isclose(a, 1.394, rel_tol=0.01) for a in areas), \
+        f"拼环里没有 1.394 m² 的模块环：{areas}"
