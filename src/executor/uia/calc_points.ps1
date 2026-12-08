@@ -14,15 +14,52 @@
 #   * the result panel gets its own row: ResultsMonitorPointResult = "856 lx" and
 #     PointUniformityAverage = "-" (evo itself does not give a point a U0).
 #
+# Idempotent by name, FAIL CLOSED (-Dedupe, default OFF so today's behaviour is
+# unchanged).  Placing is additive: running this twice stacks duplicate points.
+# So before the placement loop (-Dedupe only) the names in the results monitor are
+# collected, and every plan row whose name is already a CALCULATION POINT is
+# skipped:  STEP p<N>-skip ok name=<name>
+#
+# A name counts only when its row ALSO carries ResultsMonitorPointResult.  Surfaces
+# live in the same panel and are named from the same furniture ids, so a name-only
+# match would let a point row be skipped because a SURFACE of that name exists --
+# and "all rows skipped" is success, so the run would report success having created
+# nothing.
+#
+# Verified 2026-12-08 on the real machine: those rows exist only if a calculation
+# ran IN THIS SESSION; a project reopened with saved results has an EMPTY panel.
+# So "count=0" is not "nothing there", it is "cannot see".  With -Dedupe, zero
+# usable point rows stops the run (STEP existing fail nothing-visible, exit 1)
+# unless the caller passes -AllowEmptyPanel to assert that empty really means empty.
+#
+# Caller rule (decided 2026-12-08 after that run):
+#   * a project this pipeline just created -> do NOT pass -Dedupe (nothing to
+#     dedupe, and it avoids the nothing-visible trap);
+#   * a rerun on an existing project -> -Dedupe, plus -AllowEmptyPanel ONLY when
+#     the caller knows a calculation already ran in this session.
+#
+# Save is judged by the frame title AFTER the Save, never before it: the pre-save
+# read can be stale (2026-12-08: two placements just landed and the title still had
+# no '*'), so no "it was already clean" claim is made.  While the document is dirty
+# the title carries a '*' (anywhere -- Windows file names cannot contain '*', and
+# it can sit inside a bracketed document part):
+#   STEP save ok detail=star-cleared      (the title is clean after Save)
+#   STEP save fail still-dirty:<title>    (the '*' is still there after the wait)
+#   STEP save fail title-unreadable
+#   STEP save fail save-button-missing
+#
 # Input (-PlanPath): {"points":[{"name":"T-026-A","x":2.34,"y":1.37,"z":0.75}, ...]}
-# STEP contract: plan / nav / p<N> / p<N>-retry / save / point-done
+# STEP contract: plan / nav / existing(-Dedupe) / p<N> / p<N>-retry / p<N>-skip / save / point-done
 param(
     [Parameter(Mandatory = $true)][string]$PlanPath,
     [string]$ProcessName = 'DIALux_x64',
     [int]$TargetPid = 0,
     [int]$TimeoutMs = 8000,
     [switch]$Save,
-    [string]$StatePath = ''
+    [string]$StatePath = '',
+    [int]$SaveWaitMs = 8000,
+    [switch]$Dedupe,
+    [switch]$AllowEmptyPanel
 )
 
 $ErrorActionPreference = 'Continue'
@@ -198,6 +235,29 @@ function ClickCanvas([double]$fx, [double]$fy) {
     return $true
 }
 
+# ---- frame title: the honest "is this file saved" signal --------------------
+function FrameTitle() {
+    $sb = New-Object System.Text.StringBuilder 512
+    $n = [CP2]::GetWindowTextW($hMain, $sb, 512)
+    if ($n -gt 0) { return $sb.ToString() }
+    try {
+        $t = [string]$main.Current.Name
+        if (-not [string]::IsNullOrEmpty($t)) { return $t }
+    } catch { }
+    return ''
+}
+function TitleDirty() {
+    # evo marks an unsaved document with a '*'.  Windows file names cannot contain
+    # '*', so ANY '*' in the title means dirty -- not only a trailing one: it can
+    # sit inside a bracketed document part ("[plan.evo*] - DIALux evo").  A
+    # trailing-only test reads that title as clean and reports a false
+    # "star-cleared" on an unsaved project.  Same predicate as calc_surfaces.ps1.
+    # $null = title unreadable, which must never be reported as "saved".
+    $t = FrameTitle
+    if ([string]::IsNullOrEmpty($t)) { return $null }
+    return ($t.IndexOf('*') -ge 0)
+}
+
 # ---- labels as char codes (keep this file pure ASCII) -----------------------
 $NM_POINT = -join ([char[]]@(0x8BA1, 0x7B97, 0x70B9))   # calc point
 $NM_YES   = -join ([char[]]@(0x662F))                    # "yes"
@@ -233,14 +293,95 @@ Mark 'nav'
 if (-not (ArmPointType)) { Emit 'nav' 'fail' 'point-type-item-missing'; exit 1 }
 Emit 'nav' 'ok'
 
+# ---- what is already in the project (name-based dedupe, -Dedupe only) -------
+# The results monitor holds the rows; a row is a name cell (AutomationId
+# ResultGroupName) followed by that group's result cells.  Only a group that also
+# shows ResultsMonitorPointResult is a calculation POINT -- a surface group carries
+# ResultsMonitorSurface* instead and must never make a point row skip.
+function ScanExistingNames() {
+    $names = @{}
+    $script:listCount = 0
+    $script:nameRows = 0
+    $listCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::List)
+    try {
+        $lists = $main.FindAll([System.Windows.Automation.TreeScope]::Descendants, $listCond)
+    } catch { return $names }
+    $script:listCount = $lists.Count
+    for ($i = 0; $i -lt $lists.Count; $i++) {
+        $cur = ''
+        $kind = ''
+        try {
+            $els = $lists.Item($i).FindAll(
+                [System.Windows.Automation.TreeScope]::Descendants,
+                [System.Windows.Automation.Condition]::TrueCondition)
+        } catch { continue }
+        for ($j = 0; $j -lt $els.Count; $j++) {
+            $el = $els.Item($j)
+            $id = ''
+            try { $id = [string]$el.Current.AutomationId } catch { continue }
+            if ($id -eq 'ResultGroupName') {
+                # A new group starts: close the previous one first.
+                if ($cur.Length -gt 0 -and $kind -eq 'point') { $names[$cur] = $true }
+                try { $cur = ([string]$el.Current.Name).Trim() } catch { $cur = '' }
+                $script:nameRows = $script:nameRows + 1
+                $kind = ''
+                continue
+            }
+            if ($cur.Length -eq 0) { continue }
+            # First decisive marker wins: a group that already showed itself as a
+            # surface is never turned into a point later (a wrong "already there"
+            # skips a row and a fully skipped run reports success; a wrong "not
+            # there" only places a point that the panel will show next time).
+            if ($kind -eq '') {
+                if ($id -eq 'ResultsMonitorPointResult') {
+                    $kind = 'point'
+                } elseif ($id -like 'ResultsMonitorSurface*') {
+                    $kind = 'surface'
+                }
+            }
+        }
+        if ($cur.Length -gt 0 -and $kind -eq 'point') { $names[$cur] = $true }
+    }
+    return $names
+}
+
+Mark 'existing'
+$existing = @{}
+if ($Dedupe) {
+    $scanned = ScanExistingNames
+    if ($scanned -ne $null) { $existing = $scanned }
+    $where = "count=" + $existing.Count + " lists=" + $script:listCount + " rows=" + $script:nameRows
+    if ($existing.Count -eq 0 -and -not $AllowEmptyPanel) {
+        # Cannot see the panel != nothing is there.  Fail closed instead of
+        # stacking a second set of points on top of the first.  Two different
+        # diagnoses: no name row at all (panel not populated this session) vs
+        # name rows that are all surfaces (the migration case) -- the counts say
+        # which one it was.
+        $why = 'nothing-visible'
+        if ($script:nameRows -gt 0) { $why = 'no-point-rows' }
+        Emit 'existing' 'fail' ($why + ' ' + $where)
+        exit 1
+    }
+    Emit 'existing' 'ok' $where
+}
+
 # ---- place one point per plan row ------------------------------------------
 $created = 0
+$skipped = 0
 $failed = 0
 $seenNames = @()
 
 for ($i = 0; $i -lt $points.Count; $i++) {
     $p = $points[$i]
     $tag = 'p' + ($i + 1)
+    $wantName = ([string]$p.name).Trim()
+    if ($Dedupe -and $wantName.Length -gt 0 -and $existing.ContainsKey($wantName)) {
+        $skipped = $skipped + 1
+        Emit ($tag + '-skip') 'ok' ('name=' + $wantName)
+        continue
+    }
     $ok = $false
     for ($attempt = 1; $attempt -le 2; $attempt++) {
         if (-not (ArmPointType)) { Emit $tag 'fail' 'rearm-failed'; break }
@@ -297,6 +438,8 @@ for ($i = 0; $i -lt $points.Count; $i++) {
         if ($good) {
             $created = $created + 1
             $seenNames += $gotName
+            # A name that landed is "already there" for the rest of this plan too.
+            if ($Dedupe -and $gotName.Trim().Length -gt 0) { $existing[$gotName.Trim()] = $true }
             Emit $tag 'ok' ("name=" + $gotName + " x=" + (ReadVal $xEl) + " y=" + (ReadVal $yEl) +
                             " z=" + (ReadVal $zEl))
             $ok = $true
@@ -317,14 +460,40 @@ if ($Save) {
     if ($saveBtn -eq $null) {
         Emit 'save' 'fail' 'save-button-missing'
     } else {
+        $invokeErr = ''
         try {
             $saveBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-            Start-Sleep -Milliseconds 3200
-            [void](AnswerDialogs)
-            [void](AnswerYesByName)
-            Emit 'save' 'ok' ''
         } catch {
-            Emit 'save' 'fail' ('invoke-error:' + $_.Exception.Message)
+            # Invoke throwing does not prove the file was not written: evo writes,
+            # then shows a dialog.  The title is the evidence, not the exception.
+            $invokeErr = [string]$_.Exception.Message
+        }
+        # No title read before the Save: on 2026-12-08 two placements had just
+        # landed and the pre-save title still had no '*', so "it was clean" is not
+        # something this script can claim.  Only what the title says now counts.
+        Start-Sleep -Milliseconds 1200
+        [void](AnswerDialogs)
+        [void](AnswerYesByName)
+        Mark 'save.wait'
+        $state = TitleDirty
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        while ($state -eq $true -and $sw.ElapsedMilliseconds -lt $SaveWaitMs) {
+            [void](AnswerDialogs)
+            Start-Sleep -Milliseconds 400
+            $state = TitleDirty
+        }
+        if ($state -eq $false) {
+            Emit 'save' 'ok' 'star-cleared'
+        } elseif ($state -eq $true) {
+            $why = 'still-dirty:' + (FrameTitle)
+            if (-not [string]::IsNullOrEmpty($invokeErr)) {
+                # Not a verdict of its own: the title is.  The text is folded in so
+                # the diagnosis is not lost.
+                $why = $why + ' (save-invoke-threw: ' + $invokeErr + ')'
+            }
+            Emit 'save' 'fail' $why
+        } else {
+            Emit 'save' 'fail' 'title-unreadable'
         }
     }
 } else {
@@ -333,7 +502,8 @@ if ($Save) {
 
 # Report what really landed, not what was requested.
 if ($failed -eq 0) {
-    Emit 'point-done' 'ok' ("created=" + $created + "/" + $points.Count)
+    Emit 'point-done' 'ok' ("created=" + $created + "/" + $points.Count + " skipped=" + $skipped)
 } else {
-    Emit 'point-done' 'fail' ("created=" + $created + "/" + $points.Count + " failed=" + $failed)
+    Emit 'point-done' 'fail' ("created=" + $created + "/" + $points.Count + " skipped=" + $skipped +
+                              " failed=" + $failed)
 }

@@ -12,15 +12,47 @@
 #     which is why an earlier batch "built 3, landed 1".
 #
 # Input (-PlanPath): {"surfaces":[{"name":"T-A","x":2.0,"y":3.5,"z":0.75,
-#                                  "sx":3.0,"sy":1.6,"rx":0,"ry":0,"rz":0}, ...]}
+#                                  "sx":3.0,"sy":1.6,"rx":0,"ry":0,"rz":0}, ...],
+#                     "place_button":"aid_NewPointCalculationObject"}
 # STEP contract: plan / nav / c<N> / c<N>-skip / save / surface-done
+#
+# -PlaceButton picks WHICH placement button creates the rectangle. Two exist:
+#   aid_NewPointCalculationObject  tooltip "insert calculation element" -- the
+#                                  GENERIC placement key (what the object type
+#                                  ListItem above decided is what lands)
+#   aid_NewRectCalculationObject   tooltip "draw rectangular calculation element"
+# The default is the one verified on the real machine (2026-12-07: 12/12 surfaces,
+# all horizontal, 850-1020 lx). The Rect button is SEMANTICALLY the right one but
+# is UNVERIFIED: it is not known whether it still needs exactly ONE canvas click
+# and whether it accepts the numeric size write-back afterwards. Do not flip the
+# default without a real-machine run.
+#
+# -Save is judged by the frame title, not by "a dialog appeared": while the
+# project is dirty the title carries a '*'. 2026-12-07 a dialog-timing race
+# reported save fail after the file HAD been written; the title is the fact,
+# the dialog is a guess. Dialogs are still answered, unchanged.
+#
+# Save contract (final, same wording as calc_points.ps1 -- one dialect both):
+#   invoke Save -> poll the caption up to -SaveWaitMs:
+#     star gone  -> "save ok detail=star-cleared"
+#     star there -> "save fail still-dirty:<title>"
+#     unreadable -> "save fail title-unreadable"
+#     no button  -> "save fail save-button-missing"
+# There is NO pre-save caption read: the coordinator's machine run proved that
+# read can be stale, so "already clean" is a claim nobody can stand behind.
+# The wait is ONE wall-clock budget (-SaveWaitMs, default 8000 ms), not a round
+# count: each round costs ~3 s of dialog answering, so fixed rounds could stretch
+# towards 180 s and get killed by Python's watchdog -- the receipt would then say
+# only "timeout" and lose the verdict. Dialogs are answered only while dirty.
 param(
     [Parameter(Mandatory = $true)][string]$PlanPath,
     [string]$ProcessName = 'DIALux_x64',
     [int]$TargetPid = 0,
     [int]$TimeoutMs = 8000,
     [switch]$Save,
-    [string]$StatePath = ''
+    [string]$StatePath = '',
+    [string]$PlaceButton = 'aid_NewPointCalculationObject',
+    [int]$SaveWaitMs = 8000
 )
 
 $ErrorActionPreference = 'Continue'
@@ -62,6 +94,7 @@ function Emit([string]$name, [string]$status, [string]$detail = '') {
 }
 function Fail([string]$name, [string]$detail) { Emit $name 'fail' $detail; exit 1 }
 Mark 'boot'
+if ([string]::IsNullOrWhiteSpace($PlaceButton)) { Fail 'plan' 'place-button-empty' }
 
 # ---- find the process and the real frame ------------------------------------
 if ($TargetPid -gt 0) {
@@ -147,6 +180,30 @@ function ValueClose($el, [double]$want) {
     if (-not [double]::TryParse([string](ReadVal $el), [ref]$num)) { return $false }
     return ([math]::Abs($num - $want) -le 0.002)
 }
+function FrameTitle() {
+    # Read the caption straight from Win32: UIA caches Current.Name and we need
+    # the value AFTER the save, not the one cached at boot.
+    if ($hMain -eq [IntPtr]::Zero) { return '' }
+    try {
+        $sb = New-Object System.Text.StringBuilder 512
+        [void][CS]::GetWindowTextW($hMain, $sb, 512)
+        $t = $sb.ToString()
+        if (-not [string]::IsNullOrEmpty($t)) { return $t }
+    } catch { }
+    try { return [string]$main.Current.Name } catch { return '' }
+}
+function TestTitleDirty([string]$t) {
+    # '*' is the dirty marker. It normally trails the caption, but evo also shows
+    # it inside the document part ("... [plan.evo*] - DIALux evo"), so look for it
+    # anywhere: Windows forbids '*' in file names, so a star cannot be a literal.
+    if ([string]::IsNullOrEmpty($t)) { return $false }
+    return ($t.IndexOf('*') -ge 0)
+}
+function TestTitleClean([string]$t) {
+    # a caption we could actually read and that carries no dirty marker
+    if ([string]::IsNullOrEmpty($t)) { return $false }
+    return (-not (TestTitleDirty $t))
+}
 function AnswerDialogs() {
     # "results will be invalid, continue?" -- only on the first geometry change
     $hits = 0
@@ -215,7 +272,7 @@ $planText = Get-Content -LiteralPath $PlanPath -Raw -Encoding UTF8
 try { $plan = $planText | ConvertFrom-Json } catch { Fail 'plan' 'plan-json-invalid' }
 $surfaces = @($plan.surfaces)
 if ($surfaces.Count -eq 0) { Fail 'plan' 'no-surfaces' }
-Emit 'plan' 'ok' ("count=" + $surfaces.Count)
+Emit 'plan' 'ok' ("count=" + $surfaces.Count + " place=" + $PlaceButton)
 
 # ---- arm the "calculation surface" object type ------------------------------
 function ArmSurfaceType() {
@@ -271,8 +328,8 @@ for ($i = 0; $i -lt $surfaces.Count; $i++) {
         # guarantees the object type is still selected
         if (-not (ArmSurfaceType)) { break }
         Mark ($tag + '.place')
-        $place = ById 'aid_NewPointCalculationObject' 3000
-        if ($place -eq $null) { Emit $tag 'fail' 'place-button-missing'; break }
+        $place = ById $PlaceButton 3000
+        if ($place -eq $null) { Emit $tag 'fail' ('place-button-missing:' + $PlaceButton); break }
         try { $place.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
         catch { Emit $tag 'fail' 'place-invoke-failed'; break }
         Start-Sleep -Milliseconds 1200
@@ -353,21 +410,62 @@ for ($i = 0; $i -lt $surfaces.Count; $i++) {
 }
 
 # ---- save ------------------------------------------------------------------
+# Judged by the frame title, not by whether a dialog got answered. 2026-12-07 the
+# dialog answering raced and the run said "save fail" although the file HAD been
+# written: the title is the fact, the dialog is a guess.
+#
+# Contract (final, same wording as calc_points.ps1):
+#   invoke Save, then poll the caption for up to -SaveWaitMs
+#     no '*'     -> 'save ok star-cleared'
+#     '*' there  -> 'save fail still-dirty:<title>'
+#     no caption -> 'save fail title-unreadable'
+#     no button  -> 'save fail save-button-missing'
+# There is NO pre-save caption read: the coordinator's machine run showed that
+# read can be stale, so an "already clean" claim built on it is unsupportable. A
+# thrown Invoke is not a verdict either -- its text is folded into still-dirty.
 if ($Save) {
     Start-Sleep -Milliseconds 800
     Mark 'save.button'
     $saveBtn = ById 'Save' 4000
+    $saveErr = ''
     if ($saveBtn -eq $null) {
         Emit 'save' 'fail' 'save-button-missing'
     } else {
         try {
             $saveBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
-            Start-Sleep -Milliseconds 3200
+        } catch {
+            # not a verdict: 2026-12-07 this exact path reported save fail after a
+            # real write. Keep the text, let the title decide.
+            $saveErr = $_.Exception.Message
+        }
+        # dialogs answered exactly as before, just no longer used as the verdict
+        Start-Sleep -Milliseconds 3200
+        [void](AnswerDialogs)
+        [void](AnswerYesByName)
+        Mark 'save.wait-clear'
+        # Each round reads the caption FIRST (cheap) and only answers dialogs
+        # while the title is still dirty. Wall clock, one total budget: a fixed
+        # round count could outlive Python's watchdog and lose the verdict.
+        $title = ''
+        $cleared = $false
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        while ($true) {
+            $title = FrameTitle
+            if (TestTitleClean $title) { $cleared = $true; break }
+            if ($sw.ElapsedMilliseconds -ge $SaveWaitMs) { break }
             [void](AnswerDialogs)
             [void](AnswerYesByName)
-            Emit 'save' 'ok' ''
-        } catch {
-            Emit 'save' 'fail' ('invoke-error:' + $_.Exception.Message)
+            Start-Sleep -Milliseconds 400
+        }
+        if ($cleared) {
+            Emit 'save' 'ok' 'star-cleared'
+        } elseif ([string]::IsNullOrEmpty($title)) {
+            # no caption at all: say we could not look, do not invent a verdict
+            Emit 'save' 'fail' 'title-unreadable'
+        } else {
+            $why = ''
+            if (-not [string]::IsNullOrEmpty($saveErr)) { $why = ' (invoke-threw: ' + $saveErr + ')' }
+            Emit 'save' 'fail' ('still-dirty:' + $title + $why)
         }
     }
 } else {

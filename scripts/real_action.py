@@ -271,7 +271,8 @@ def _ch_calc_points(params: Dict[str, Any], emit: Any,
     ``exclude_ids`` 与 calc_surfaces 同一口径（权威在平台仓），这里只执行。
     """
     from src.executor.uia.calc_point import (
-        build_point_plan, calc_points_succeeded, create_calc_points,
+        build_point_plan, calc_points_receipt, calc_points_succeeded,
+        create_calc_points,
     )
 
     points = params.get("points")
@@ -298,9 +299,15 @@ def _ch_calc_points(params: Dict[str, Any], emit: Any,
         raise ValueError("换算后一个计算点都没有：检查 polygon / bbox / exclude_ids")
 
     save = params.get("save")
+    # 去重默认关闭：结果面板只在本次会话算过之后才有点名行，重开工程看到的是空面板，
+    # 所以「看不到」必须由调用方显式表达（dedupe + allow_empty_panel），不能默认猜。
+    dedupe = bool(params.get("dedupe"))
+    allow_empty_panel = bool(params.get("allow_empty_panel"))
     events = create_calc_points(
         points,
         save=True if save is None else bool(save),
+        dedupe=dedupe,
+        allow_empty_panel=allow_empty_panel,
         cancel_check=cancel,
         on_step=emit,
     )
@@ -320,6 +327,9 @@ def _ch_calc_points(params: Dict[str, Any], emit: Any,
                     "z": p.get("z"), "point_source": p.get("point_source")}
                    for p in points],
     }
+    # 去重口径（already / deduped / existing_names）只由步骤流算；
+    # created / failed 与上面的 units 计数同值，不会被改成别的口径。
+    data.update(calc_points_receipt(events))
     return ok, data, "" if ok else _events_err(events)
 
 

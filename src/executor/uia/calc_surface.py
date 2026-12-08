@@ -21,6 +21,20 @@
    （旧文档「90 = 水平」是错的，2026-12-07 晚已更正。）
 2. **每次放置前要重新选「计算面」类型**，**每次点击画布要换位置**：三次点同一点时，
    第二次只是把第一个面重新选中，于是「三个只落成一个」。
+3. **放置按钮是可换的参数，但默认值只能用已验证的那个**（见 `PLACE_BUTTON_*`）。
+
+放置按钮的两个 id
+-----------------
+DIALux 里同时存在两个按钮，语义不同：
+
+    aid_NewPointCalculationObject  「置入计算元件」← 通用放置键，2026-12-07 真机验证
+    aid_NewRectCalculationObject   「绘制矩形计算元件」← 语义上才是「矩形面」
+
+已验证的路径用的是**前者**：选中「计算面」ListItem 之后点通用放置键 + 点一次画布，
+落下来的就是矩形计算面，尺寸靠数值写回（12/12 面、全水平、850–1020 lx）。
+后者**没有在真机跑过**——是否同样只需一次画布点击、是否接受数值尺寸写回都不确定，
+所以默认仍是前者；要切必须真机跑一次再改（`create_calc_surfaces(place_button=...)`
+可以先行试验，不影响默认路径）。
 
 关于「哪些家具算桌子」
 ----------------------
@@ -68,6 +82,26 @@ THIN_SIDE_M = 0.10
 #: 12 个面刚好卡在预算边上被看门狗截断——预算不是「平均耗时」，是「不能误杀」。
 PER_SURFACE_TIMEOUT_S = 30
 BASE_TIMEOUT_S = 90
+#: 存盘后等「星号消失」的墙钟预算（秒），原样传给 ps1 的 `-SaveWaitMs`。
+#: 为什么是墙钟而不是轮数：每轮要答弹窗，无弹窗约 3 s、InformationBox 反复弹出约 9 s，
+#: 固定轮数（旧的 20×500 ms）能跑到 180 s，那时看门狗先把它杀了，回执只剩 `timeout`，
+#: 真正的 `still-dirty` 反而看不到。8 s 足够撞上观测到的那个时序。
+#: 口径与 calc_points.ps1 一致：点 Save 之后**只看标题**——星消失 `star-cleared`，
+#: 星还在 `still-dirty`，标题读不到 `title-unreadable`。存前不读标题：2026-12-08 真机
+#: 证明存前那次读可能是过期的（`already-clean` 之类的措辞因此全部删掉）。
+SAVE_WAIT_S = 8
+#: 存盘段的额外余量（点 Save + 首轮等待 + 收尾），只在 save=True 时计入预算。
+BUDGET_SAVE_EXTRA_S = 15
+
+#: 放置按钮（UIA AutomationId）。默认只能是**真机验证过**的那一个：
+#: `aid_NewPointCalculationObject`（工具提示「置入计算元件」）——通用放置键，
+#: 选中「计算面」类型后点它 + 点一次画布，落下来的是矩形计算面（2026-12-07 实测
+#: 12/12 面、全水平、850–1020 lx）。
+PLACE_BUTTON_VERIFIED = "aid_NewPointCalculationObject"
+#: 语义上正确的按钮：`aid_NewRectCalculationObject`（工具提示「绘制矩形计算元件」）。
+#: **未在真机验证**——不知道它是否同样只需一次画布点击、是否接受数值尺寸写回。
+#: 切默认值之前必须真机跑一遍；在那之前它只能靠 `place_button=` 显式指定。
+PLACE_BUTTON_RECT = "aid_NewRectCalculationObject"
 
 #: 单面步骤名形如 c1/c2/...；与 plan / surface-done 区分开。
 _UNIT_RE = re.compile(r"^c(\d+)$")
@@ -183,6 +217,7 @@ def create_calc_surfaces(
     save: bool = True,
     process_name: str = "DIALux_x64",
     target_pid: int = 0,
+    place_button: str = PLACE_BUTTON_VERIFIED,
     timeout_s: Optional[int] = None,
     cancel_check: Optional[callable] = None,
     on_step: Optional[callable] = None,
@@ -190,14 +225,23 @@ def create_calc_surfaces(
     """在当前 DIALux 工程里逐面创建计算面（每桌一面），可选保存。
 
     前提：DIALux 已开着工程且已载入完毕（否则 `nav` 步失败并给出原因）。
+
+    ``place_button`` 决定用哪个放置按钮，会原样写进 plan JSON（``place_button``
+    键）并出现在 `plan` 步的 detail（``place=<id>``）里，所以回执能看出这次用的是
+    哪一个。默认是已真机验证的 ``PLACE_BUTTON_VERIFIED``；``PLACE_BUTTON_RECT``
+    语义更准但**未验证**，只能显式传（见模块文档）。
     """
     if not CALC_PS1.exists():
         raise FileNotFoundError(f"计算面驱动脚本缺失：{CALC_PS1}")
     if not surfaces:
         raise ValueError("计算面清单为空：至少要一个面")
 
+    button = str(place_button or "").strip()
+    if not button:
+        raise ValueError("place_button 不能为空（要一个 UIA AutomationId）")
+
     n = len(surfaces)
-    plan = {"surfaces": list(surfaces)}
+    plan = {"surfaces": list(surfaces), "place_button": button}
     tmp = tempfile.NamedTemporaryFile("w", suffix=".json", delete=False,
                                       encoding="utf-8")
     mark = tempfile.NamedTemporaryFile("w", suffix=".mark", delete=False,
@@ -217,14 +261,19 @@ def create_calc_surfaces(
             "-PlanPath", str(plan_path),
             "-ProcessName", process_name,
             "-StatePath", str(mark_path),
+            "-PlaceButton", button,
+            # 一个来源：ps1 默认值与这里同步，免得两边漂移
+            "-SaveWaitMs", str(int(SAVE_WAIT_S * 1000)),
         ]
         if target_pid and int(target_pid) > 0:
             cmd += ["-TargetPid", str(int(target_pid))]
         if save:
             cmd.append("-Save")
 
-        budget = timeout_s or (BASE_TIMEOUT_S + PER_SURFACE_TIMEOUT_S * n)
-        logger.info("计算面驱动启动：%d 个面（save=%s）", n, save)
+        budget = timeout_s or (BASE_TIMEOUT_S + PER_SURFACE_TIMEOUT_S * n
+                               + (BUDGET_SAVE_EXTRA_S + SAVE_WAIT_S if save else 0))
+        logger.info("计算面驱动启动：%d 个面（save=%s, place=%s, budget=%ss）",
+                    n, save, button, budget)
 
         try:
             proc = subprocess.Popen(

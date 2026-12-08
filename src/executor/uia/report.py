@@ -6,6 +6,9 @@
    Microsoft Print to PDF → 保存」，产出 PDF。
 2. **文本层段**（纯 Python，可离线）：PyMuPDF 从 PDF 提取文本层——这是结果包
    抽取器的输入（2026-10-08 用 2 页版 / 29 页版双样本验证过可行）。
+3. **产物闸**（纯 Python，紧跟打印段）：页数 / 文本层字符数低于下限＝打出来的是一个
+   空文档，按 ``report-artifact`` 失败上报（ARTIFACT 的账，不是打印失败），也不抛。
+   2026-12-08 真机六步全绿、产物只有封面却回执 ok=true 的缺陷在这里收口。
 
 用法::
 
@@ -178,6 +181,84 @@ def extract_text_layer(pdf_path: str | Path, *, page_marker: bool = True) -> str
                 chunks.append(f"===== PAGE {i} =====")
             chunks.append(page.get_text().strip())
     return "\n".join(chunks).strip() + "\n"
+
+
+# ---------------------------------------------------------------- 产物闸
+# 打印段全绿只证明六个 UIA 步骤走完，不证明报表真的出来了。2026-12-08 真机：六步
+# 全 ok、回执 {"ok": true, "text_chars": 1, "pages": 0}，而落盘产物是 1 页 / 42 字符
+# / 2 张栅格图——只有封面（日期 / 2026/10/10 / Created with DIALux / 工程名）。
+# 判据一句话：PDF 能打开，且 页数 >= MIN_ARTIFACT_PAGES 且文本层 >= MIN_ARTIFACT_CHARS
+# 字符；低于任一 floor 即判产物失败，detail 报出实际产出了什么。
+# 下限不是猜的：2026-10-08 验证过的真实报表是 2 页版与 29 页版；封面恒为 1 页、几十
+# 个字符，与两个下限都差着一截。
+MIN_ARTIFACT_PAGES = 2
+MIN_ARTIFACT_CHARS = 200
+
+# 落盘是异步的：同一跑里 report-wait 报 bytes=13893632 时文件还在长（末态 27MB），
+# 紧跟其后读文本层拿到的是半成品（0 页 / 1 字符）。判据不能去判半成品，先等大小稳定。
+ARTIFACT_SETTLE_S = 0.3
+ARTIFACT_SETTLE_ROUNDS = 10          # 上限 ~3s；大小连续两轮不变就提前收手
+
+ARTIFACT_STEP_NAME = "report-artifact"
+ARTIFACT_STEP_TITLE = "报表产物校验"
+
+
+def _settled_size(p: Path) -> Optional[int]:
+    """等文件大小连续两轮不变，返回最后读到的大小；始终读不到返回 None。
+
+    只为避开“写到一半”的读数（见 ARTIFACT_SETTLE_S 的实证），不验证内容。
+    """
+    last: Optional[int] = None
+    for _ in range(ARTIFACT_SETTLE_ROUNDS):
+        try:
+            size: Optional[int] = p.stat().st_size
+        except OSError:
+            size = None
+        if size is not None and size == last:
+            return size
+        last = size
+        time.sleep(ARTIFACT_SETTLE_S)
+    return last
+
+
+def check_report_artifact(
+    pdf_path: str | Path,
+    *,
+    min_pages: int = MIN_ARTIFACT_PAGES,
+    min_chars: int = MIN_ARTIFACT_CHARS,
+) -> tuple:
+    """打印段之后再看产物本身：返回 ``(ok, detail)``，**绝不抛**。
+
+    detail 在成功时报页数与字符数，失败时说清实际产出了什么（调用方据此判断该重跑
+    打印还是去看渲染）。分三种失败，彼此可区分：文件没落盘 / 打不开 / 内容太少。
+    """
+    p = Path(pdf_path)
+    size = _settled_size(p)
+    if size is None:
+        return False, f"PDF 未落盘：{p}（打印段报完成，但文件不存在）"
+    try:
+        import fitz  # PyMuPDF
+    except ImportError:  # pragma: no cover - 本机已装
+        return False, "无法校验产物：未安装 PyMuPDF，不能判断 PDF 里有没有报表内容"
+    try:
+        with fitz.open(p) as doc:
+            pages = doc.page_count
+            chars = sum(len(page.get_text().strip()) for page in doc)
+    except Exception as exc:  # noqa: BLE001 - 未读性缺陷要如实上报，不能炸掉调用方
+        return False, (
+            f"PDF 打不开（文件损坏或不是 PDF）：{type(exc).__name__}: {exc}"
+            f"；大小 {size} B：{p}"
+        )
+    if pages == 0:
+        # 与“只有封面”分开报：0 页＝文件是空的（今天真机读到的就是这个中间态）
+        return False, f"PDF 是空文档（0 页 / {chars} 个字符），打印段报了完成但没有页面：{p}"
+    if pages < min_pages or chars < min_chars:
+        return False, (
+            f"PDF 只有 {pages} 页 / {chars} 个字符，疑似只打印了封面"
+            f"（判据：>= {min_pages} 页且文本层 >= {min_chars} 字符；"
+            f"文件 {size} B：{p}）"
+        )
+    return True, f"PDF {pages} 页 / {chars} 字符（{size} B）"
 
 
 def export_report(
@@ -356,9 +437,39 @@ def export_report(
                 events[-1].progress if events else 0.0,
             )
         )
+    # 打印段成功才验产物：打印失败仍是打印的账，这里不重复记一条（两段各自可辨）。
+    if not cancelled and exported_ok(events):
+        art_ok, art_detail = check_report_artifact(out)
+        ev = StepEvent(
+            name=ARTIFACT_STEP_NAME,
+            title=ARTIFACT_STEP_TITLE,
+            ok=art_ok,
+            detail=art_detail,
+            progress=100.0,
+        )
+        events.append(ev)
+        logger.log(
+            logging.INFO if art_ok else logging.ERROR,
+            "[100.0%%] %s %s（%s）",
+            ARTIFACT_STEP_TITLE,
+            "OK" if art_ok else "失败",
+            art_detail,
+        )
+        if on_step is not None:
+            on_step(ev)
     return events
 
 
 def exported_ok(events: List[StepEvent]) -> bool:
-    """跑到 report-done 且全 ok 才算导出成功。"""
-    return bool(events) and all(e.ok for e in events) and events[-1].name == "report-done"
+    """跑到 report-done 且每一步都 ok；report-done 之后只允许跟一条产物校验。
+
+    2026-12-08 起 ``export_report`` 会在 report-done 之后附一条 ``report-artifact``
+    （产物闸）：它必须 ok，且只能是末尾那一条。这样“末步 report-done”的原语义不变，
+    空产物也不会被算成打印段的账。
+    """
+    if not events or not all(e.ok for e in events):
+        return False
+    names = [e.name for e in events]
+    if names[-1] == ARTIFACT_STEP_NAME:
+        names = names[:-1]      # 产物闸是收尾附注，不是驱动步骤
+    return bool(names) and names[-1] == "report-done"
