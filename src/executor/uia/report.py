@@ -199,6 +199,13 @@ MIN_ARTIFACT_CHARS = 200
 ARTIFACT_SETTLE_S = 0.3
 ARTIFACT_SETTLE_ROUNDS = 10          # 上限 ~3s；大小连续两轮不变就提前收手
 
+# 0 页 ≠ 空文档：打印到 PDF 时 spooler 会在中途停顿。2026-12-08 真机实证——校验读到的
+# 那一刻文件是 14,417,920 B，末态 41,576,521 B / 4 页；半截文件被 PyMuPDF 数成 0 页，
+# 于是「产物是好的」被报成「空文档」。0 页先当"还没写完"：有界重试同一个文件，预算用尽
+# 才判空——真空白仍然失败，只是不再把「还没写完」误报成「没有内容」。
+ARTIFACT_EMPTY_RETRY_S = 0.5
+ARTIFACT_EMPTY_RETRY_BUDGET_S = 15.0
+
 ARTIFACT_STEP_NAME = "report-artifact"
 ARTIFACT_STEP_TITLE = "报表产物校验"
 
@@ -231,6 +238,10 @@ def check_report_artifact(
 
     detail 在成功时报页数与字符数，失败时说清实际产出了什么（调用方据此判断该重跑
     打印还是去看渲染）。分三种失败，彼此可区分：文件没落盘 / 打不开 / 内容太少。
+
+    读到 0 页时**先当作还没写完**，不是空文档：在 ``ARTIFACT_EMPTY_RETRY_BUDGET_S``
+    预算内每次重开文件再数一遍（见上面 spooler 停顿的实证）。预算用尽还是 0 页才报
+    「空文档」——真空白照样失败，而「从没写出来」仍由未落盘那一支负责，两者不混。
     """
     p = Path(pdf_path)
     size = _settled_size(p)
@@ -240,17 +251,26 @@ def check_report_artifact(
         import fitz  # PyMuPDF
     except ImportError:  # pragma: no cover - 本机已装
         return False, "无法校验产物：未安装 PyMuPDF，不能判断 PDF 里有没有报表内容"
-    try:
-        with fitz.open(p) as doc:
-            pages = doc.page_count
-            chars = sum(len(page.get_text().strip()) for page in doc)
-    except Exception as exc:  # noqa: BLE001 - 未读性缺陷要如实上报，不能炸掉调用方
-        return False, (
-            f"PDF 打不开（文件损坏或不是 PDF）：{type(exc).__name__}: {exc}"
-            f"；大小 {size} B：{p}"
-        )
+    deadline = time.monotonic() + ARTIFACT_EMPTY_RETRY_BUDGET_S
+    while True:
+        try:
+            with fitz.open(p) as doc:
+                pages = doc.page_count
+                chars = sum(len(page.get_text().strip()) for page in doc)
+        except Exception as exc:  # noqa: BLE001 - 未读性缺陷要如实上报，不能炸掉调用方
+            return False, (
+                f"PDF 打不开（文件损坏或不是 PDF）：{type(exc).__name__}: {exc}"
+                f"；大小 {size} B：{p}"
+            )
+        if pages > 0 or time.monotonic() >= deadline:
+            break
+        time.sleep(ARTIFACT_EMPTY_RETRY_S)
+        try:                                  # 文件还在长：报出去的大小用当前值
+            size = p.stat().st_size
+        except OSError:
+            pass
     if pages == 0:
-        # 与“只有封面”分开报：0 页＝文件是空的（今天真机读到的就是这个中间态）
+        # 与“只有封面”分开报：0 页＝读不到页面（重试预算内已确认，不是半截文件）
         return False, f"PDF 是空文档（0 页 / {chars} 个字符），打印段报了完成但没有页面：{p}"
     if pages < min_pages or chars < min_chars:
         return False, (
