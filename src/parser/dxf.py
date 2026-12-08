@@ -150,6 +150,20 @@ def header_insunits_to_units(code: Optional[int]) -> Optional[str]:
     return mapping.get(int(code))
 
 
+#: 缺省净高（米）。2026-12-08 用户定：缺层高按 **4 m** 假设——但必须显式写在产物里
+#: （`_meta.ceil_h_source`），不许变成看不见的 2.8。与壳侧 `core.DEFAULT_CEIL_H = 4.0` 统一；
+#: 此前这里是 2.8，与壳侧 4.0 不一致，是第二个「藏在默认值里的假设」。
+DEFAULT_CEIL_H = 4.0
+
+
+class _CeilDefault(float):
+    """缺省净高的哨兵：值就是 4.0，但能区分「调用方显式给了 4.0」与「没给、吃了缺省」。
+
+    为什么需要它：`_meta.ceil_h_source` 要如实交代来源，而 dataclass 构造完之后光看值分不出
+    这两种情况。它只是个 float 子类——比较、`json.dumps`、`asdict` 全是 4.0 的语义。
+    """
+
+
 @dataclass
 class ParseConfig:
     """解析规则。"""
@@ -182,8 +196,10 @@ class ParseConfig:
     smooth_room_rings: bool = True
     # 凹槽/凸台面积上限（m²），与 validator 规则 2 的下限 0.5 m² 一致
     notch_max_area_m2: float = 0.5
-    # 默认净高，若指定则 IR space.ceil_h 自动写入
-    default_ceil_h: Optional[float] = 2.8
+    # 缺省净高（米）：没给层高时按 4 m 假设写进 IR，同时在 `_meta.ceil_h_source` 标
+    # 「这是假设」还是「调用方给的」。2026-12-08 用户定：缺层高按 4 m——但**必须显式**。
+    # 值是 `_CeilDefault` 哨兵，用来区分「显式传入 4.0」与「没传、吃了缺省」。
+    default_ceil_h: Optional[float] = _CeilDefault(DEFAULT_CEIL_H)
     # 会议桌默认桌面高度（米）；逐件覆盖能力留给后续家具选型阶段
     furniture_height_m: float = 0.75
     # 坐标变换：先缩放(单位→米)再平移该偏移（米制 world 原点对齐）
@@ -783,6 +799,17 @@ def _drop_composite_rings(items, tol: float = 0.15):
     return [items[k] for k in range(len(items)) if keep[k]]
 
 
+def _ceil_h_source(cfg: ParseConfig) -> str:
+    """净高从哪来：``config``（调用方给了数）/ ``none``（显式关掉）/ ``default``（吃了缺省 4 m）。
+
+    只标来源，不改行为：值仍由 `cfg.default_ceil_h` 决定，写不写进 IR 也照旧。存在的理由是
+    「缺层高按 4 m 算」这个假设必须让下游看得见——看不见的假设会被当实测用。
+    """
+    if cfg.default_ceil_h is None:
+        return "none"
+    return "default" if isinstance(cfg.default_ceil_h, _CeilDefault) else "config"
+
+
 def _parse_doc(doc, path: str, cfg: ParseConfig,
                stats: Optional[Dict[str, Any]] = None) -> dict:
     """按给定配置解析并组 IR（不含量纲兜底，兜底在 parse_dxf 里）。
@@ -1090,6 +1117,9 @@ def _parse_doc(doc, path: str, cfg: ParseConfig,
             # 单位出处：config（配置钉死）/ header（按 $INSUNITS）/ config_fallback（header 未声明）
             # / geometry_fallback（header 与几何量级矛盾，按几何兜底）
             "units_source": units_source,
+            # 净高出处：config（调用方给的数）/ none（显式关掉，IR 里没有 ceil_h）
+            # / default（吃了缺省 DEFAULT_CEIL_H = 4.0 —— 这是**假设**，不是实测）
+            "ceil_h_source": _ceil_h_source(cfg),
             # 房间环上被剔除的贴墙家具凹槽/凸台数（0 = 环本来就干净）
             "room_notches_removed": notches_removed,
             # 仍带 <0.2m 短边的房间数（>0 → 可能仍混入家具轮廓，见 WARNING 日志）

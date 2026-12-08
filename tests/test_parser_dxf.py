@@ -175,3 +175,46 @@ def test_circle_entity_room(tmp_path: Path):
              if not str(s.get("name", "")).startswith("家具_")]
     assert len(rooms) == 1, f"rooms={len(rooms)}"
     assert abs(_area(rooms[0]["polygon"]) - math.pi * 3.0 ** 2) < 0.2
+
+
+# ── 净高缺省与出处（2026-12-08 用户定：缺层高按 4 m 假设，但必须显式）────────────────
+
+def _one_room(tmp_path: Path, name: str = "ceil.dxf"):
+    return _write_dxf(tmp_path, [[(0, 0, 0), (8000, 0, 0), (8000, 4000, 0), (0, 4000, 0)]],
+                      name=name)
+
+
+def _room(ir: dict) -> dict:
+    return [s for s in ir["storeys"][0]["spaces"]
+            if not str(s.get("name", "")).startswith("家具_")][0]
+
+
+def test_missing_ceiling_is_4m_and_marked_as_assumption(tmp_path: Path):
+    """没给层高 → 按 4 m 假设写进 IR，且 `_meta.ceil_h_source == "default"`。
+
+    4 m 与壳侧 core.DEFAULT_CEIL_H 统一（此前这里是 2.8，两边不一致）。标出来是因为它
+    **不是实测**：一间 3.98 m 的房按 2.8 m 算，房间指数、利用系数、挂高会一起被带偏，
+    而报告上完全看不出来。
+    """
+    ir = parse_dxf(str(_one_room(tmp_path)), ParseConfig())
+    assert _room(ir)["ceil_h"] == 4.0
+    assert ir["_meta"]["ceil_h_source"] == "default"
+
+
+def test_explicit_ceiling_is_marked_as_config(tmp_path: Path):
+    """调用方给的数：原样写入 + `ceil_h_source == "config"`；显式给 4.0 也算 config。"""
+    path = str(_one_room(tmp_path, "ceil_given.dxf"))
+    ir = parse_dxf(path, ParseConfig(default_ceil_h=3.98))
+    assert _room(ir)["ceil_h"] == 3.98
+    assert ir["_meta"]["ceil_h_source"] == "config"
+
+    ir4 = parse_dxf(path, ParseConfig(default_ceil_h=4.0))
+    assert _room(ir4)["ceil_h"] == 4.0
+    assert ir4["_meta"]["ceil_h_source"] == "config", "显式给 4.0 不等于吃了缺省"
+
+
+def test_ceiling_explicitly_disabled_has_no_key(tmp_path: Path):
+    """显式 None → IR 里没有 ceil_h，`ceil_h_source == "none"`（宁缺勿猜的老路径仍可用）。"""
+    ir = parse_dxf(str(_one_room(tmp_path, "ceil_none.dxf")), ParseConfig(default_ceil_h=None))
+    assert "ceil_h" not in _room(ir)
+    assert ir["_meta"]["ceil_h_source"] == "none"
