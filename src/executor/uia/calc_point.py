@@ -27,6 +27,17 @@ Rotation**），坐标能精确写回；结果面板单独一行 ``ResultsMonito
 关于「哪些家具用点」
 --------------------
 本模块**不自立口径**，与 ``calc_surface.py`` 一致：调用方传什么就建什么。
+
+关于幂等（2026-12-08 真机）
+--------------------------
+结果面板里 ``ResultGroupName`` 那一行只在**本次会话算过**之后才存在：重开一个存过
+结果的工程，面板是空的。所以「读到 0 个点」不是「工程里没有点」，而是「看不到」。
+调用口径由调用方定，不由默认值猜：
+
+* 本流水线刚建出来的工程 → ``dedupe=False``（没有可去的重，也避开
+  ``nothing-visible`` 的坑）；
+* 对既有工程重跑 → ``dedupe=True``；只有调用方**确定本次会话已经算过**，才再给
+  ``allow_empty_panel=True``（这时空面板才等于真的没有点）。
 """
 from __future__ import annotations
 
@@ -54,9 +65,19 @@ DEFAULT_WORKPLANE_M = 0.75
 #: 字段 + 踢焦点 + 读回）。预算按「不能误杀」给，不按平均值给。
 PER_POINT_TIMEOUT_S = 20
 BASE_TIMEOUT_S = 60
+#: 保存那一步的等待预算（秒），与 ps1 的 ``-SaveWaitMs`` 默认 8000 对齐。不预留
+#: 的话，存盘慢一点就会被看门狗截成 ``timeout``，而真正的诊断（还在脏）就丢了。
+SAVE_WAIT_S = 8
+#: 存盘那一整段的余量：点 Save 后的固定等待 + 两轮弹窗应答 + 收尾。（与
+#: ``calc_surface.BUDGET_SAVE_EXTRA_S`` 同一口径，两个驱动别各算一套。）
+BUDGET_SAVE_EXTRA_S = 15
 
 #: 单点步骤名形如 p1/p2/...；与 plan / point-done 区分开。
 _UNIT_RE = re.compile(r"^p(\d+)$")
+#: 计划行已在工程里、被跳过的行：p<N>-skip。既不算「放置单元」，也不能当失败。
+_SKIP_RE = re.compile(r"^p(\d+)-skip$")
+_MONITOR_COUNT_RE = re.compile(r"count=(\d+)")
+_MONITOR_LISTS_RE = re.compile(r"lists=(\d+)")
 _LINEARC_RE = re.compile(r"LINEARC_(\d+)")
 
 
@@ -256,35 +277,106 @@ def build_point_plan(
     return points, skipped
 
 
+def calc_point_skips(events: List[StepEvent]) -> List[StepEvent]:
+    """计划里已有、被跳过的行（``p<N>-skip``）。放点通道是按名字幂等的。"""
+    return [e for e in events if _SKIP_RE.match(e.name)]
+
+
 def calc_points_succeeded(events: List[StepEvent]) -> bool:
-    """每个点都建成且跑到收尾步。**不接受部分成功**。"""
+    """要放的点都建成、且跑到收尾步。
+
+    与落灯的去重**同一条规则**：没有要放的点不算失败（重跑一次，工程里已经全有，
+    本来就没有活要干）；但只要计划里有点而它没落地，仍然是失败——全跳过是成功，
+    部分成功不是。
+
+    另外：``existing`` 归零失败（``-Dedupe`` 打开但看不到结果面板）一定是失败，
+    哪怕步骤流里恰好没有 p<N>——那正是「不知道有没有点，所以不敢放」。
+    """
     if not events:
         return False
-    units = [e for e in events if _UNIT_RE.match(e.name)]
-    if not units or not all(e.ok for e in units):
+    if any(e.name == "existing" and not e.ok for e in events):
         return False
-    return any(e.name == "point-done" and e.ok for e in events)
+    if not any(e.name == "point-done" and e.ok for e in events):
+        return False
+    units = [e for e in events if _UNIT_RE.match(e.name)]
+    skips = calc_point_skips(events)
+    if not units and not skips:
+        return False
+    if not all(e.ok for e in units):
+        return False
+    return all(e.ok for e in skips)
+
+
+def calc_points_receipt(events: List[StepEvent]) -> Dict[str, Any]:
+    """回执里的去重口径，供 ``scripts/real_action.py`` 直接并进 ``data``。
+
+    * ``already``：计划里已在工程中、被跳过的行数（名字对齐 ``place_luminaire_at``
+      的回执）；
+    * ``deduped``：**这次真的读到了**结果面板（``existing`` 扫描步 ok 且找到了 List）。
+      找不到面板就是 False —— 那说明去重这一轮没起作用，别假装对过账；
+    * ``existing_names``：扫描时确认过的已有点名个数。
+
+    这里**故意不叫 ``skipped``**：``real_action`` 的 ``data["skipped"]`` 是
+    ``build_point_plan`` 给出的排除清单（[{id, reason}]）。同名键会被这个 dict
+    覆盖成整数，排除理由就丢了——所以另起一个名字，别去动它。
+    """
+    units = [e for e in events if _UNIT_RE.match(e.name)]
+    skips = calc_point_skips(events)
+    scans = [e for e in events if e.name == "existing"]
+    scanned = 0
+    lists = 0
+    for e in scans:
+        detail = e.detail or ""
+        m = _MONITOR_COUNT_RE.search(detail)
+        if m:
+            scanned = int(m.group(1))
+        m = _MONITOR_LISTS_RE.search(detail)
+        if m:
+            lists = int(m.group(1))
+    return {
+        "created": sum(1 for e in units if e.ok),
+        "failed": sum(1 for e in units if not e.ok),
+        "already": len(skips),
+        "deduped": bool(scans) and lists > 0 and all(e.ok for e in scans),
+        "existing_names": scanned,
+    }
 
 
 def create_calc_points(
     points: Sequence[Dict[str, Any]],
     *,
     save: bool = True,
+    dedupe: bool = False,
+    allow_empty_panel: bool = False,
     process_name: str = "DIALux_x64",
     target_pid: int = 0,
     timeout_s: Optional[int] = None,
     cancel_check: Optional[callable] = None,
     on_step: Optional[callable] = None,
 ) -> List[StepEvent]:
-    """在当前 DIALux 工程里逐点放置计算点（可选保存）。
+    """在当前 DIALux 工程里逐点放置计算点（可选保存 / 可选按名字去重）。
 
     前提：DIALux 已开着工程且已载入完毕（否则 `nav` 步失败并给出原因）。
 
-    **不是幂等的**：重复调用会在同一位置再叠一个同名点。重复跑之前应先确认工程里
-    有没有这些点（与 `place_luminaire_at` 的去重逻辑不同，这里尚未做）。
+    **去重默认关闭**，与真机结论对齐（2026-12-08）：结果面板里 ``ResultGroupName``
+    那几行只在**本次会话算过**之后才存在，重开一个存过结果的工程，面板是空的。
+    所以「读到 0 个点」不等于「工程里没有点」，而是「看不到」。
+
+    * ``dedupe=True``：放点前读面板，只把**同时带 ``ResultsMonitorPointResult``**
+      的行当成已有点（面行同名、同在面板里，不能拿名字当唯一判据），命中的计划行
+      报 ``p<N>-skip`` 并跳过。一条可用点行都读不到时**不放点**，直接
+      ``existing fail nothing-visible`` 并以非零退出——宁可报失败，也不叠第二套。
+    * ``allow_empty_panel=True``：调用方明确知道「面板为空就是真的没有点」（例如本次
+      会话刚算过），这时空面板放行。
+
+    全部行都已存在时 ``calc_points_succeeded`` 仍返回 True——没有要放的点不是失败。
     """
     if not CALC_POINTS_PS1.exists():
         raise FileNotFoundError(f"计算点驱动脚本缺失：{CALC_POINTS_PS1}")
+    if allow_empty_panel and not dedupe:
+        raise ValueError(
+            "allow_empty_panel 只在 dedupe=True 时有意义：没开去重就不读面板，"
+            "这个开关不会让任何东西更安全")
     if not points:
         raise ValueError("计算点清单为空：至少要一个点")
 
@@ -310,11 +402,16 @@ def create_calc_points(
         ]
         if target_pid and int(target_pid) > 0:
             cmd += ["-TargetPid", str(int(target_pid))]
+        if dedupe:
+            cmd.append("-Dedupe")
+            if allow_empty_panel:
+                cmd.append("-AllowEmptyPanel")
         if save:
             cmd.append("-Save")
 
-        budget = timeout_s or (BASE_TIMEOUT_S + PER_POINT_TIMEOUT_S * n)
-        logger.info("计算点驱动启动：%d 个点（save=%s）", n, save)
+        budget = timeout_s or (BASE_TIMEOUT_S + PER_POINT_TIMEOUT_S * n
+                               + (SAVE_WAIT_S + BUDGET_SAVE_EXTRA_S if save else 0))
+        logger.info("计算点驱动启动：%d 个点（save=%s dedupe=%s）", n, save, dedupe)
 
         try:
             proc = subprocess.Popen(
@@ -351,16 +448,25 @@ def create_calc_points(
                     continue
                 name, ok, detail = parsed
                 m_unit = _UNIT_RE.match(name)
-                done = sum(1 for e in events if _UNIT_RE.match(e.name))
-                if m_unit:
+                m_skip = _SKIP_RE.match(name)
+                # 跳过行也是「走完了」的行，进度按行算，否则整批跳过时进度条不动。
+                done = sum(1 for e in events
+                           if _UNIT_RE.match(e.name) or _SKIP_RE.match(e.name))
+                if m_unit or m_skip:
                     progress = min(99.0, (done + 1) / max(1, n) * 100.0)
                 elif name == "point-done":
                     progress = 100.0
                 else:
                     progress = min(5.0, done / max(1, n) * 100.0)
+                if m_unit:
+                    title = f"放第 {m_unit.group(1)} 个计算点"
+                elif m_skip:
+                    title = f"第 {m_skip.group(1)} 个计算点已存在（跳过）"
+                else:
+                    title = name
                 ev = StepEvent(
                     name=name,
-                    title=f"放第 {m_unit.group(1)} 个计算点" if m_unit else name,
+                    title=title,
                     ok=ok, detail=detail, progress=progress,
                 )
                 events.append(ev)
