@@ -53,8 +53,10 @@ PRINT_STEPS = ["report-mode", "report-print", "report-printer",
 
 @pytest.fixture(autouse=True)
 def _no_settle(monkeypatch):
-    """判据行为不变，只把“等落盘”的 0.3s 归零，套件不因等文件变慢。"""
+    """判据行为不变，只把「等落盘 / 等空页」的超时归零，套件不因等文件变慢。"""
     monkeypatch.setattr(report_mod, "ARTIFACT_SETTLE_S", 0.0)
+    monkeypatch.setattr(report_mod, "ARTIFACT_EMPTY_RETRY_S", 0.0)
+    monkeypatch.setattr(report_mod, "ARTIFACT_EMPTY_RETRY_BUDGET_S", 0.0)
 
 
 def _pdf(path, texts):
@@ -139,6 +141,76 @@ def test_zero_page_pdf_fails_as_empty_not_as_cover(tmp_path):
 
     assert not ok
     assert "空文档" in detail
+
+
+# --------------------------------------------- 0 页 = 「还没写完」，不是「空文档」
+
+class _FakePage:
+    def __init__(self, text):
+        self._text = text
+
+    def get_text(self):
+        return self._text
+
+
+class _FakeDoc:
+    """只实现 check_report_artifact 用到的那几个成员：page_count / 迭代 / 上下文管理。"""
+
+    def __init__(self, pages, text="正文" * 200):
+        self.page_count = pages
+        self._pages = [_FakePage(text) for _ in range(pages)]
+
+    def __iter__(self):
+        return iter(self._pages)
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+def _stub_fitz_open(monkeypatch, page_counts):
+    """按调用次序给页数（序列用完重复最后一个）；返回调用计数器。"""
+    calls = {"n": 0}
+
+    def _open(path, *a, **kw):
+        calls["n"] += 1
+        return _FakeDoc(page_counts[min(calls["n"] - 1, len(page_counts) - 1)])
+
+    monkeypatch.setattr(fitz, "open", _open)
+    return calls
+
+
+def test_zero_pages_then_pages_is_retried_not_reported_empty(monkeypatch, tmp_path):
+    """spooler 中途停顿（实测 14.4MB→41.6MB）：0 页是还没写完，重试到有页就该通过。"""
+    monkeypatch.setattr(report_mod, "ARTIFACT_EMPTY_RETRY_S", 0.0)
+    monkeypatch.setattr(report_mod, "ARTIFACT_EMPTY_RETRY_BUDGET_S", 5.0)
+    pdf = tmp_path / "slow.pdf"
+    pdf.write_bytes(b"%PDF-1.7 partial" * 10)
+    calls = _stub_fitz_open(monkeypatch, [0, 0, 0, 2])
+
+    ok, detail = check_report_artifact(pdf)
+
+    assert ok, detail
+    assert calls["n"] == 4, f"应当重试到第 4 次才拿到页面，实际 {calls['n']}"
+    assert "PDF 2 页" in detail
+
+
+def test_permanently_zero_page_pdf_still_fails_as_empty(monkeypatch, tmp_path):
+    """真空白仍然失败，而且看得出来它重试过（不是读一次就下结论）。"""
+    monkeypatch.setattr(report_mod, "ARTIFACT_EMPTY_RETRY_S", 0.01)
+    monkeypatch.setattr(report_mod, "ARTIFACT_EMPTY_RETRY_BUDGET_S", 0.2)
+    pdf = tmp_path / "empty.pdf"
+    pdf.write_bytes(b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\n")
+    calls = _stub_fitz_open(monkeypatch, [0])
+
+    ok, detail = check_report_artifact(pdf)
+
+    assert not ok
+    assert "空文档" in detail
+    assert calls["n"] > 1, "预算内应当重试，不是读一次就判空"
+    assert calls["n"] < 200, "重试必须有界"
 
 
 def test_missing_pdf_fails_with_distinct_reason_and_does_not_raise(tmp_path):
