@@ -40,7 +40,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from .driver import StepEvent, _parse
-from src.core.env import powershell_exe, resource_path
+from src.core.env import NO_WINDOW, powershell_exe, resource_path
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +70,7 @@ def _taskkill(pid: int) -> bool:
     """按 pid 杀进程树。pid 已退时 taskkill 返回非 0，属于正常情况。"""
     try:
         r = subprocess.run(["taskkill", "/F", "/T", "/PID", str(pid)],
-                           capture_output=True, timeout=15)
+                           capture_output=True, timeout=15, **NO_WINDOW)
         return r.returncode == 0
     except (OSError, subprocess.SubprocessError):
         return False
@@ -94,6 +94,7 @@ def _children_with_cmdline(pid: int) -> List[tuple]:
             [powershell_exe(), "-NoProfile", "-NonInteractive", "-Command", script],
             capture_output=True, text=True, timeout=20,
             encoding="utf-8", errors="replace",
+            **NO_WINDOW,
         )
     except (OSError, subprocess.SubprocessError):
         return []
@@ -353,6 +354,7 @@ def place_luminaires_at(
             proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors="replace", bufsize=1,
+                **NO_WINDOW,
             )
         except OSError as exc:
             raise RuntimeError(f"起不了 PowerShell：{exc}") from exc
