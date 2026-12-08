@@ -260,6 +260,69 @@ def _ch_calc_surfaces(params: Dict[str, Any], emit: Any,
     return ok, data, "" if ok else _events_err(events)
 
 
+def _ch_calc_points(params: Dict[str, Any], emit: Any,
+                    cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
+    """小桌面放计算点：IR 家具多边形/bbox → 计算点（只判该点照度，不判 U₀）。
+
+    两条输入二选一：
+      * ``furniture``：IR 家具记录清单（推荐，来源可追溯）；
+      * ``points``：已经算好的点清单，原样使用。
+
+    ``exclude_ids`` 与 calc_surfaces 同一口径（权威在平台仓），这里只执行。
+    """
+    from src.executor.uia.calc_point import (
+        build_point_plan, calc_points_succeeded, create_calc_points,
+    )
+
+    points = params.get("points")
+    furniture = params.get("furniture")
+    skipped: list = []
+    if points is None:
+        if not isinstance(furniture, list) or not furniture:
+            raise ValueError(
+                "缺参数：要么给 furniture（IR 家具记录清单），要么给 points（点清单）")
+        exclude = params.get("exclude_ids") or []
+        if isinstance(exclude, dict):
+            exclude_ids = list(exclude.keys())
+            exclude_reasons = {str(k): str(v) for k, v in exclude.items()}
+        elif isinstance(exclude, (list, tuple, set)):
+            exclude_ids = list(exclude)
+            exclude_reasons = {}
+        else:
+            raise ValueError("exclude_ids 必须是清单（短号/完整 id）或 {id: 理由} 对象")
+        z = params.get("workplane_m")
+        points, skipped = build_point_plan(
+            furniture, exclude_ids=exclude_ids, exclude_reasons=exclude_reasons,
+            z=float(z) if z not in (None, "") else None)
+    if not isinstance(points, list) or not points:
+        raise ValueError("换算后一个计算点都没有：检查 polygon / bbox / exclude_ids")
+
+    save = params.get("save")
+    events = create_calc_points(
+        points,
+        save=True if save is None else bool(save),
+        cancel_check=cancel,
+        on_step=emit,
+    )
+    ok = calc_points_succeeded(events)
+    units = [e for e in events if e.name[:1] == "p" and e.name[1:].isdigit()]
+    data = {
+        "steps": len(events),
+        "requested": len(points),
+        "created": sum(1 for e in units if e.ok),
+        "failed": sum(1 for e in units if not e.ok),
+        "skipped": skipped,
+        # 点只出「该点照度」，不出均匀度：口径见 docs/calc_point_automation_20261208.md
+        "judged": "illuminance_at_point",
+        "uniformity": False,
+        "save": True if save is None else bool(save),
+        "points": [{"name": p.get("name"), "x": p.get("x"), "y": p.get("y"),
+                    "z": p.get("z"), "point_source": p.get("point_source")}
+                   for p in points],
+    }
+    return ok, data, "" if ok else _events_err(events)
+
+
 def _ch_place_furniture(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
     from src.executor.uia.furniture import place_furniture
 
@@ -400,6 +463,7 @@ ACTIONS: Dict[str, Channel] = {
     "replace_luminaires": _ch_replace_luminaires,
     "place_furniture": _ch_place_furniture,
     "calc_surfaces": _ch_calc_surfaces,
+    "calc_points": _ch_calc_points,
     "ugr": _ch_ugr,
     "export_report": _ch_export_report,
 }
