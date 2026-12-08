@@ -297,6 +297,7 @@ def export_report(
     process_name: str = "DIALux_x64",
     timeout_s: int = 180,
     wait_timeout_s: int = 60,
+    target_pid: int = 0,
     cancel_check: Optional[callable] = None,
     on_step: Optional[callable] = None,
     **id_overrides: str,
@@ -327,6 +328,8 @@ def export_report(
         "-ProcessName", process_name,
         "-WaitTimeoutMs", str(int(wait_timeout_s * 1000)),
     ]
+    if target_pid and int(target_pid) > 0:
+        cmd += ["-TargetPid", str(int(target_pid))]
     for key, flag in (
         ("report_menu_id", "-ReportMenuId"),
         ("report_tab_index", "-ReportTabIndex"),
