@@ -6,8 +6,10 @@
    Microsoft Print to PDF → 保存」，产出 PDF。
 2. **文本层段**（纯 Python，可离线）：PyMuPDF 从 PDF 提取文本层——这是结果包
    抽取器的输入（2026-10-08 用 2 页版 / 29 页版双样本验证过可行）。
-3. **产物闸**（纯 Python，紧跟打印段）：页数 / 文本层字符数低于下限＝打出来的是一个
-   空文档，按 ``report-artifact`` 失败上报（ARTIFACT 的账，不是打印失败），也不抛。
+3. **产物闸**（纯 Python，紧跟打印段）：页数 / 文本层字符数低于下限＝打出来的不是一份
+   完整报表，按 ``report-artifact`` 失败上报（ARTIFACT 的账，不是打印失败），也不抛。
+   0 页单独算：那是**没写完**（打印段与 spooler 的进度问题，见
+   ``ARTIFACT_EMPTY_RETRY_BUDGET_S``），不是「文档里没有内容」。
    2026-12-08 真机六步全绿、产物只有封面却回执 ok=true 的缺陷在这里收口。
 
 用法::
@@ -199,10 +201,11 @@ MIN_ARTIFACT_CHARS = 200
 ARTIFACT_SETTLE_S = 0.3
 ARTIFACT_SETTLE_ROUNDS = 10          # 上限 ~3s；大小连续两轮不变就提前收手
 
-# 0 页 ≠ 空文档：打印到 PDF 时 spooler 会在中途停顿。2026-12-08 真机实证——校验读到的
+# 0 页 ≠ 没内容：打印到 PDF 时 spooler 会在中途停顿。2026-12-08 真机实证——校验读到的
 # 那一刻文件是 14,417,920 B，末态 41,576,521 B / 4 页；半截文件被 PyMuPDF 数成 0 页，
-# 于是「产物是好的」被报成「空文档」。0 页先当"还没写完"：有界重试同一个文件，预算用尽
-# 才判空——真空白仍然失败，只是不再把「还没写完」误报成「没有内容」。
+# 于是「产物是好的」被报成「空」。而 PyMuPDF 拒绝保存 0 页 PDF（cannot save with zero
+# pages），所以 0 页只可能是**文件还没收尾**，不是文档属性。旧文案因此改名：0 页先当
+# "还没写完"，有界重试同一个文件，预算用尽才判「一直没写完」。
 ARTIFACT_EMPTY_RETRY_S = 0.5
 ARTIFACT_EMPTY_RETRY_BUDGET_S = 15.0
 
@@ -239,9 +242,11 @@ def check_report_artifact(
     detail 在成功时报页数与字符数，失败时说清实际产出了什么（调用方据此判断该重跑
     打印还是去看渲染）。分三种失败，彼此可区分：文件没落盘 / 打不开 / 内容太少。
 
-    读到 0 页时**先当作还没写完**，不是空文档：在 ``ARTIFACT_EMPTY_RETRY_BUDGET_S``
-    预算内每次重开文件再数一遍（见上面 spooler 停顿的实证）。预算用尽还是 0 页才报
-    「空文档」——真空白照样失败，而「从没写出来」仍由未落盘那一支负责，两者不混。
+    读到 0 页时**先当作还没写完**，不代表文档里没有内容：在
+    ``ARTIFACT_EMPTY_RETRY_BUDGET_S`` 预算内每次重开文件再数一遍（见上面 spooler
+    停顿的实证）。预算用尽还是 0 页才报「一直没写完」——有效 PDF 不可能是 0 页
+    （PyMuPDF 拒绝保存），所以这一支只覆盖「打印段报了完成、文件却没被收尾」；
+    「从没写出来」仍由未落盘那一支负责，两者不混。
     """
     p = Path(pdf_path)
     size = _settled_size(p)
@@ -270,8 +275,13 @@ def check_report_artifact(
         except OSError:
             pass
     if pages == 0:
-        # 与“只有封面”分开报：0 页＝读不到页面（重试预算内已确认，不是半截文件）
-        return False, f"PDF 是空文档（0 页 / {chars} 个字符），打印段报了完成但没有页面：{p}"
+        # 与“只有封面”分开报：0 页是「文件没被收尾」，不是「报表里没有内容」——
+        # 有效 PDF 不可能是 0 页，所以这是写者状态，不是文档属性。
+        return False, (
+            f"PDF 一直没写完（0 页 / {chars} 个字符）：重试 "
+            f"{ARTIFACT_EMPTY_RETRY_BUDGET_S:g} s 内始终读不到页面；"
+            f"打印段报了完成，但文件没有收尾：{p}"
+        )
     if pages < min_pages or chars < min_chars:
         return False, (
             f"PDF 只有 {pages} 页 / {chars} 个字符，疑似只打印了封面"

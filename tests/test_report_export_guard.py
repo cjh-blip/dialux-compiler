@@ -132,18 +132,23 @@ def test_corrupt_pdf_fails_with_distinct_reason_and_does_not_raise(tmp_path):
     assert "疑似只打印了封面" not in detail, "打不开与内容太少必须是两种理由"
 
 
-def test_zero_page_pdf_fails_as_empty_not_as_cover(tmp_path):
-    """能被解析但一页都没有：这是空文件，不是“只有封面”，两者理由要分开。"""
+def test_zero_page_pdf_fails_as_unfinished_not_as_cover(tmp_path):
+    """能被解析但一页都没有：这是「没写完」，不是「只有封面」，两者理由要分开。
+
+    有效 PDF 不可能是 0 页（PyMuPDF 拒绝保存），所以这条只覆盖写者状态；
+    文案不得再把 0 页说成「空文档」——那是对内容下结论，证据却只有进度。
+    """
     pdf = tmp_path / "empty.pdf"
     pdf.write_bytes(b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog >>\ngarbage garbage")
 
     ok, detail = check_report_artifact(pdf)
 
     assert not ok
-    assert "空文档" in detail
+    assert "一直没写完" in detail
+    assert "空文档" not in detail, "0 页是写者状态，不许再说成「文档里没有内容」"
 
 
-# --------------------------------------------- 0 页 = 「还没写完」，不是「空文档」
+# --------------------------------------------- 0 页 = 「没写完」，不是「没内容」
 
 class _FakePage:
     def __init__(self, text):
@@ -208,7 +213,8 @@ def test_permanently_zero_page_pdf_still_fails_as_empty(monkeypatch, tmp_path):
     ok, detail = check_report_artifact(pdf)
 
     assert not ok
-    assert "空文档" in detail
+    assert "一直没写完" in detail
+    assert "空文档" not in detail, "0 页是写者状态，不许再说成「文档里没有内容」"
     assert calls["n"] > 1, "预算内应当重试，不是读一次就判空"
     assert calls["n"] < 200, "重试必须有界"
 
