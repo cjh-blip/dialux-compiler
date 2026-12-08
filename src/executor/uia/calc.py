@@ -18,7 +18,7 @@ import logging
 import subprocess
 from typing import List, Optional
 
-from src.core.env import powershell_exe, resource_path
+from src.core.env import NO_WINDOW, powershell_exe, resource_path
 
 from .driver import StepEvent, _parse
 
@@ -58,6 +58,7 @@ def calculate(
         proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
+            **NO_WINDOW,
         )
     except OSError as exc:
         raise RuntimeError(f"起不了计算 PowerShell 驱动：{exc}") from exc

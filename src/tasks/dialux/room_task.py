@@ -13,6 +13,7 @@ import sys
 from pathlib import Path
 
 from src.workbench.task import Task, TaskContext, TaskResult
+from src.core.env import NO_WINDOW
 
 logger = logging.getLogger(__name__)
 
@@ -74,6 +75,7 @@ class RoomTask(Task):
                 cmd, cwd=Path.cwd(),
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", bufsize=1,
+                **NO_WINDOW,
             )
         except OSError as exc:
             ctx.log(f"起不了进程：{exc}")

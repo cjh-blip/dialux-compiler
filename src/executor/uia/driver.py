@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, List, Optional
 
-from src.core.env import powershell_exe, resource_path
+from src.core.env import NO_WINDOW, powershell_exe, resource_path
 
 logger = logging.getLogger(__name__)
 
@@ -103,6 +103,7 @@ def _pids_of(process_name: str) -> set:
         proc = subprocess.run(
             ["tasklist", "/FI", f"IMAGENAME eq {process_name}.exe", "/NH", "/FO", "CSV"],
             capture_output=True,
+            **NO_WINDOW,
         )
     except OSError as exc:  # tasklist 不在 PATH 之类：当作「没有这个进程」
         logger.warning("tasklist 起不来（%s），按无进程处理", exc)
@@ -249,6 +250,7 @@ def run_import(
         proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
+            **NO_WINDOW,
         )
     except OSError as exc:
         raise RuntimeError(f"起不了 PowerShell：{exc}") from exc
@@ -377,7 +379,7 @@ def auto_answer_save_prompt(
     try:
         r = subprocess.run(cmd, capture_output=True, text=True,
                            encoding="utf-8", errors="replace",
-                           timeout=timeout_s)
+                           timeout=timeout_s, **NO_WINDOW)
     except (OSError, subprocess.TimeoutExpired) as exc:
         logger.warning("自动保存脚本执行异常：%s", exc)
         return 0

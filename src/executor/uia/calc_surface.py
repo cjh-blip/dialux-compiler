@@ -63,7 +63,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from .driver import StepEvent, _parse
 from .place_at import _read_mark, _terminate_tree
-from src.core.env import powershell_exe, resource_path
+from src.core.env import NO_WINDOW, powershell_exe, resource_path
 
 logger = logging.getLogger(__name__)
 
@@ -279,6 +279,7 @@ def create_calc_surfaces(
             proc = subprocess.Popen(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                 text=True, encoding="utf-8", errors="replace", bufsize=1,
+                **NO_WINDOW,
             )
         except OSError as exc:
             raise RuntimeError(f"起不了 PowerShell：{exc}") from exc

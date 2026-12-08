@@ -15,6 +15,13 @@ import sys
 from pathlib import Path
 from typing import Optional
 
+#: Windows ``CREATE_NO_WINDOW``（0x0800_0000）：GUI 宿主（PyInstaller --noconsole）每起一次
+#: 控制台子进程就会闪一个黑框。2026-12-08 用户实测：真机流程里 PowerShell / tasklist /
+#: taskkill 全都会闪，「黑框一闪一闪，影响体验」。所有控制台子进程统一带 ``**NO_WINDOW``。
+CREATE_NO_WINDOW = 0x0800_0000
+NO_WINDOW: dict = {"creationflags": CREATE_NO_WINDOW} if os.name == "nt" else {}
+
+
 DEFAULT_ODA = r"C:\Program Files\ODA\ODAFileConverter 27.1.0\ODAFileConverter.exe"
 
 # DIALux 启动器路径（launcher GUI 自动打开用）。安装位置本机固定，

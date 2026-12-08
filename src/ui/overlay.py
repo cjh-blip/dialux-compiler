@@ -31,6 +31,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from src.core.env import NO_WINDOW
+
 REPO = Path(__file__).resolve().parent.parent.parent
 if str(REPO) not in sys.path:
     sys.path.insert(0, str(REPO))
@@ -137,6 +139,7 @@ class Pipeline(QtCore.QThread):
             p = subprocess.Popen(
                 cmd, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                 text=True, encoding="utf-8", errors="replace", bufsize=1,
+                **NO_WINDOW,
             )
         except OSError as exc:
             self.row_state.emit(row_key, "error")

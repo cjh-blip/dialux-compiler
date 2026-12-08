@@ -33,7 +33,7 @@ from pathlib import Path
 from typing import List, Optional
 
 from .driver import StepEvent, _parse
-from src.core.env import powershell_exe, resource_path
+from src.core.env import NO_WINDOW, powershell_exe, resource_path
 
 logger = logging.getLogger(__name__)
 
@@ -360,6 +360,7 @@ def export_report(
             cmd,
             stdout=subprocess.PIPE,
             stderr=sf,
+            **NO_WINDOW,
         )
     except OSError as exc:
         sf.close()
