@@ -31,7 +31,8 @@ param(
     [string]$SourcePrototype = '',
     # Was 12000: too narrow for the list-select fallback when the dialog has to
     # repaint in the shared recent folder (E2 measured two early misses).
-    [int]$TimeoutMs = 30000
+    [int]$TimeoutMs = 30000,
+    [string]$StatePath = ''
 )
 $ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName UIAutomationClient
@@ -68,6 +69,10 @@ namespace LU {
     [DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Unicode, EntryPoint="SendMessageTimeoutW")]
     public static extern IntPtr SendMessageTimeoutBuf(IntPtr h, int m, IntPtr w, StringBuilder l, int flags, int ms, out IntPtr res);
     [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h, int m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool AttachThreadInput(int a, int b, bool f);
+    [DllImport("kernel32.dll")] public static extern int GetCurrentThreadId();
     public static string Txt(IntPtr h) { StringBuilder b = new StringBuilder(1024); GetWindowText(h, b, 1024); return b.ToString(); }
     public static string Cls(IntPtr h) { StringBuilder b = new StringBuilder(256); GetClassName(h, b, 256); return b.ToString(); }
     public delegate bool EnumProc(IntPtr h, IntPtr lParam);
@@ -97,6 +102,22 @@ function Emit([string]$name, [string]$status, [string]$detail = '') {
     [Console]::Out.WriteLine(("STEP {0} {1} {2}" -f $name, $status, $detail))
     [Console]::Out.Flush()
 }
+
+# Where-are-we mark: one line, overwritten in place, written BEFORE each risky
+# UIA call. If a call never returns (measured 2026-12-08: the File menu path
+# blocked past the 150 s watchdog with zero STEP output), the file still holds
+# the label of the step that hung. Python reads it only after a timeout.
+$script:MarkPath = $StatePath
+$script:MarkT0 = [System.Diagnostics.Stopwatch]::StartNew()
+function Mark([string]$label) {
+    if ([string]::IsNullOrEmpty($script:MarkPath)) { return }
+    try {
+        $line = $label + ' ' + $script:MarkT0.ElapsedMilliseconds
+        [System.IO.File]::WriteAllText(
+            $script:MarkPath, $line, [System.Text.Encoding]::ASCII)
+    } catch { }
+}
+Mark 'boot'
 
 # First light: prove the driver started and which mode it is in. Without this a
 # hang produces zero output and there is no way to tell "never started" from
@@ -144,6 +165,27 @@ if ($main -ne $null) { try { $hMain = [IntPtr]$main.Current.NativeWindowHandle }
 $hFrame = $hMain
 if ($hFrame -eq [IntPtr]::Zero) { $hFrame = [IntPtr]$proc.MainWindowHandle }
 Emit 'lum-win' 'ok' ('pid=' + $proc.Id + ' frame=' + $hFrame)
+
+# Bring DIALux to the foreground before driving it. Coordinate clicks land on
+# whichever window is on top, and a stray foreground window eats every mouse
+# event. AttachThreadInput is the standard workaround for SetForegroundWindow's
+# "calling thread must own the foreground" rule.
+$hFg = [LU.U]::GetForegroundWindow()
+$tidFg = 0
+if ($hFg -ne [IntPtr]::Zero) { [void][LU.U]::GetWindowThreadProcessId($hFg, [ref]$tidFg) }
+$tidMe = [LU.U]::GetCurrentThreadId()
+$attached = $false
+if ($tidFg -ne 0 -and $tidFg -ne $tidMe) { $attached = [LU.U]::AttachThreadInput($tidMe, $tidFg, $true) }
+$fgSet = $false
+if ($hFrame -ne [IntPtr]::Zero) { $fgSet = [LU.U]::SetForegroundWindow($hFrame) }
+if ($attached) { [void][LU.U]::AttachThreadInput($tidMe, $tidFg, $false) }
+Start-Sleep -Milliseconds 500
+# SetForegroundWindow returns false when the OS refuses (another window owns the
+# foreground and the calling thread is not allowed to steal it). Reporting the
+# boolean makes bring-to-front verifiable instead of silent: if the user's
+# desktop helper fights it, `set=False` shows up in the STEP stream.
+Emit 'lum-foreground' 'ok' ('set=' + $fgSet)
+
 $COND = [System.Windows.Automation.Condition]::TrueCondition
 
 function ById([string]$id, [int]$ms = 5000) {
@@ -274,28 +316,44 @@ function Copy-IesIntoFolder([string]$src, [string]$folder, [string]$name) {
 }
 
 function Select-DialogRow([IntPtr]$hDlg, [string]$name) {
+  $script:SelRowNames = @()
   if ($hDlg -eq [IntPtr]::Zero -or -not [LU.U]::IsWindowVisible($hDlg)) { return $false }
   try {
     $dlg = [System.Windows.Automation.AutomationElement]::FromHandle($hDlg)
-    $nc = New-Object System.Windows.Automation.PropertyCondition(
-        [System.Windows.Automation.AutomationElement]::NameProperty, $name)
-    # A short retry: the list may still be enumerating right after the dialog
-    # opens. Bounded attempts, not a hot loop.
-    $it = $null
-    for ($try = 0; $try -lt 3 -and $it -eq $null; $try++) {
-      $it = $dlg.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $nc)
-      if ($it -eq $null) { Start-Sleep -Milliseconds 700 }
+    # Candidates: full name, extension-stripped, vendor-prefix-stripped. The
+    # dialog may show any spelling, and evo strips vendor prefixes (opple_...)
+    # in its catalog, so an exact-name-only match is too brittle (measured
+    # 2026-12-09: row-missing-after-copy on a freshly imported project).
+    $cands = @($name)
+    $noext = [IO.Path]::GetFileNameWithoutExtension($name)
+    if ($noext.Length -gt 0 -and $cands -notcontains $noext) { $cands += $noext }
+    if ($name -match '^[^_]+_(.+)$') {
+      $stripped = $Matches[1]
+      if ($cands -notcontains $stripped) { $cands += $stripped }
+      $strippedNoext = [IO.Path]::GetFileNameWithoutExtension($stripped)
+      if ($cands -notcontains $strippedNoext) { $cands += $strippedNoext }
     }
-    if ($it -eq $null) {
-      $lc = New-Object System.Windows.Automation.PropertyCondition(
-          [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-          [System.Windows.Automation.ControlType]::ListItem)
+    $lc = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::ListItem)
+    $it = $null
+    for ($try = 0; $try -lt 5 -and $it -eq $null; $try++) {
       $items = $dlg.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lc)
+      $names = @()
       for ($i = 0; $i -lt $items.Count; $i++) {
         $nm = ''
         try { $nm = [string]$items.Item($i).Current.Name } catch { }
-        if ($nm -ieq $name) { $it = $items.Item($i); break }
+        if ($nm.Length -gt 0) { $names += $nm }
       }
+      $script:SelRowNames = $names
+      for ($ci = 0; $ci -lt $cands.Count -and $it -eq $null; $ci++) {
+        for ($i = 0; $i -lt $names.Count; $i++) {
+          if ($names[$i].IndexOf($cands[$ci], [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            $it = $items.Item($i); break
+          }
+        }
+      }
+      if ($it -eq $null) { Start-Sleep -Milliseconds 800 }
     }
     if ($it -eq $null) { return $false }
     $it.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select()
@@ -309,23 +367,34 @@ function Open-ImportDialog {
   Close-Popups
   Cancel-FileDialogs
   Emit 'lum-clean' 'ok' 'popups cleared'
+  Mark 'import.file-find'
   $f = ById 'File'
   if ($f -eq $null) { Emit 'lum-import' 'fail' 'file-menu-missing'; return [IntPtr]::Zero }
+  Mark 'import.file-collapse'
   try { $f.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse() } catch { }
   Start-Sleep -Milliseconds 200
+  Mark 'import.file-expand'
+  Emit 'lum-menu' 'ok' 'file-expand'
   try { $f.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand() } catch {
     Emit 'lum-import' 'fail' 'file-menu-expand-failed'; return [IntPtr]::Zero
   }
   Start-Sleep -Milliseconds 400
+  Mark 'import.import-find'
   $imp = ById 'Import' 6000
   if ($imp -eq $null) { Emit 'lum-import' 'fail' 'import-menu-missing'; return [IntPtr]::Zero }
+  Mark 'import.import-expand'
+  Emit 'lum-menu' 'ok' 'import-expand'
   try { $imp.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand() } catch { }
   Start-Sleep -Milliseconds 400
+  Mark 'import.item-find'
   $il = ById 'ImportLuminaire' 4000
   if ($il -eq $null) { Emit 'lum-import' 'fail' 'import-luminaire-missing'; return [IntPtr]::Zero }
+  Mark 'import.item-invoke'
+  Emit 'lum-menu' 'ok' 'item-invoke'
   try { $il.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch {
     Emit 'lum-import' 'fail' 'import-luminaire-invoke-failed'; return [IntPtr]::Zero
   }
+  Mark 'import.dialog-wait'
   $h = Find-FileDialog $proc.Id 15000
   Emit 'lum-dlg' 'ok' ('hwnd=' + $h)
   return $h
@@ -446,12 +515,25 @@ if (-not $invoked) {
       $hDlg = Open-ImportDialog
       if ($hDlg -ne [IntPtr]::Zero) {
         Start-Sleep -Milliseconds 2500
+        # The re-opened dialog may show a different folder than the one we
+        # copied into (measured 2026-12-09: row-missing-after-copy). Re-read
+        # the folder and, if it moved, copy the IES there too and reopen once.
+        $folder2 = Get-DialogFolder $hDlg
+        if ($folder2.Length -gt 0 -and $folder2 -ne $folder) {
+          $copyName2 = Copy-IesIntoFolder $full $folder2 $target
+          if ($copyName2.Length -gt 0) {
+            $target = $copyName2
+            Cancel-FileDialogs
+            $hDlg = Open-ImportDialog
+            if ($hDlg -ne [IntPtr]::Zero) { Start-Sleep -Milliseconds 2500 }
+          }
+        }
         if (Select-DialogRow $hDlg $target) {
           $invoked = $true
           $route = 'folder'
           Emit 'lum-pick' 'ok' ('row=' + $target)
         } else {
-          Emit 'lum-pick' 'fail' 'row-missing-after-copy'
+          Emit 'lum-pick' 'fail' ('row-missing-after-copy have=' + ($script:SelRowNames -join ' | '))
         }
       }
     } else {

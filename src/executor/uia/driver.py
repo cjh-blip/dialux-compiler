@@ -203,6 +203,7 @@ def run_import(
     on_step: Optional[Callable[[StepEvent], None]] = None,
     cancel_check: Optional[Callable[[], bool]] = None,
     process_name: str = "DIALux_x64",
+    target_pid: int = 0,
     timeout_s: int = 180,
 ) -> List[StepEvent]:
     """把 STF 导入正在运行的 DIALux 并保存，返回逐步事件。
@@ -242,6 +243,8 @@ def run_import(
         "-StfPath", str(stf),
         "-ProcessName", process_name,
     ]
+    if target_pid:
+        cmd += ["-TargetPid", str(int(target_pid))]
     logger.info("UIA 驱动启动：%s", stf.name)
 
     events: List[StepEvent] = []

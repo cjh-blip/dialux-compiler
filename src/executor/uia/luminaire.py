@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import tempfile
 import threading
 from pathlib import Path
 from typing import List, Optional
@@ -166,6 +167,27 @@ def import_succeeded(events: List[StepEvent]) -> bool:
             and events[-1].name == "lum-import-requested")
 
 
+def _read_mark(path: Path, budget_s: float) -> str:
+    """读驱动脚本留下的「最后一步」，拼成一句人话；读不到就返回空串。
+
+    文件内容形如 ``import.item-invoke 412345``——标签 + 进入该步时的毫秒。
+    卡住时这就是唯一能指认现场的证据：STEP 流停在最后一条成功步，
+    真正没返回的那一步根本没机会 emit。
+    """
+    try:
+        raw = path.read_text(encoding="ascii", errors="replace").strip()
+    except OSError:
+        return ""
+    if not raw:
+        return ""
+    label, _, ms = raw.partition(" ")
+    label = label.strip()
+    if not label or not ms.strip().isdigit():
+        return ""
+    stuck = max(0.0, budget_s - int(ms) / 1000.0)
+    return "最后一步 %s（进入后约 %.0fs 无进展）" % (label, stuck)
+
+
 def import_luminaire(
     ies_path: str | Path,
     *,
@@ -199,12 +221,17 @@ def import_luminaire(
     except Exception:  # pragma: no cover - 预检失败不应阻塞主流程
         logger.debug("保存弹窗预检跳过")
 
+    mark = tempfile.NamedTemporaryFile(
+        "w", suffix=".mark", delete=False, encoding="ascii")
+    mark.close()
+    mark_path = Path(mark.name)
     cmd = [
         powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
         "-File", str(LUMINAIRE_PS1),
         "-IesPath", str(ies.resolve()),
         "-ProcessName", process_name,
         "-Mode", "import",
+        "-StatePath", str(mark_path),
     ]
     if target_pid:
         cmd += ["-TargetPid", str(int(target_pid))]
@@ -271,10 +298,15 @@ def import_luminaire(
     if timed_out["hit"]:
         events.append(StepEvent(
             "timeout", "导入超时", False,
-            f"驱动 {timeout_s}s 未返回（界面卡住），已杀进程", 0.0))
+            f"驱动 {timeout_s}s 未返回（界面卡住），已杀进程；"
+            f"{_read_mark(mark_path, timeout_s)}", 0.0))
 
     if cancelled:
         events.append(StepEvent("cancelled", "已停止", False, "导入中途被中止", 0.0))
+    try:
+        mark_path.unlink()
+    except OSError:
+        pass
     return events
 
 

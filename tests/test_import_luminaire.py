@@ -219,3 +219,65 @@ def test_import_action_accepts_target_pid() -> None:
     seg = src[src.find("def import_luminaire"):]
     seg = seg[:seg.find("def place_luminaires")]
     assert '"-TargetPid"' in seg
+
+
+def test_ps1_brings_dialux_to_foreground() -> None:
+    """坐标类点击会被挡在前面的窗口吃掉，导入前必须把 DIALux 置前。
+
+    2026-12-08 cjh 提醒：用户开着别的窗口再正常不过，驱动若没有置前，
+    落到画布上的坐标点击会被挡在前面的窗口吞掉。纯 UIA 控件操作不受遮挡
+    影响，但置前是坐标类动作的前置条件，必须钉在脚本里。
+    """
+    t = _src(LUMINAIRE_PS1)
+    assert "SetForegroundWindow" in t, "导入驱动没有把 DIALux 置前"
+    assert "AttachThreadInput" in t, "SetForegroundWindow 需要 AttachThreadInput 兜底"
+    assert "lum-foreground" in t, "置前结果要有回执（set=True/False），否则无法验证是否生效"
+
+
+def test_ps1_import_marks_each_menu_action() -> None:
+    """菜单交互每步都要有 Mark 打点与分步回执，卡住时才能指认现场。
+
+    2026-12-08 实测：点「文件 → 导入灯具」挂起 150 s，`lum-clean` 之后零 STEP，
+    既不知道死在哪一步，也没有打点文件可读。补上 Mark + `lum-menu` 分步回执，
+    下次真机卡住就能定位到具体是 find / expand / invoke 哪一步没返回。
+    """
+    t = _src(LUMINAIRE_PS1)
+    assert "[string]$StatePath" in t, "没有 StatePath 参数"
+    assert "function Mark" in t, "没有 Mark 打点函数"
+    assert "Mark 'import.file-find'" in t, "菜单 find 前没有打点"
+    assert "Mark 'import.item-invoke'" in t, "菜单 Invoke 前没有打点"
+    assert "'lum-menu'" in t, "菜单每步没有独立回执"
+
+
+def test_import_luminaire_wires_state_path_and_reads_mark() -> None:
+    """动作层要把 StatePath 传下去，超时回执里带上「最后一步」。"""
+    src = (Path(__file__).resolve().parent.parent
+           / "src" / "executor" / "uia" / "luminaire.py").read_text(encoding="utf-8")
+    seg = src[src.find("def import_luminaire"):]
+    seg = seg[:seg.find("def replace_luminaires")]
+    assert '"-StatePath"' in seg, "import_luminaire 没有把 StatePath 传给驱动"
+    assert "def _read_mark" in src, "没有读打点文件的入口"
+
+
+def test_import_stf_action_accepts_target_pid() -> None:
+    """STF 导入（建壳）也要按 pid 定位窗口。
+
+    2026-12-09 真机：WMI 拉起的 DIALux，import_stf 的驱动仍按名 + MainWindowHandle
+    找窗口，报 `main-window-not-found`；其它驱动早已支持 -TargetPid，唯独这条
+    建壳通道漏了。此测试钉住：run_import 透传 target_pid、real_action 透传、
+    dialux_driver.ps1 有 TargetPid 参数且按「最大顶层窗口」定位。
+    """
+    drv = (Path(__file__).resolve().parent.parent
+           / "src" / "executor" / "uia" / "driver.py").read_text(encoding="utf-8")
+    seg = drv[drv.find("def run_import"):drv.find("def succeeded")]
+    assert "target_pid" in seg, "run_import 没有 target_pid 参数"
+    assert '"-TargetPid"' in seg, "run_import 没有把 -TargetPid 传给驱动"
+
+    ra = (Path(__file__).resolve().parent.parent
+          / "scripts" / "real_action.py").read_text(encoding="utf-8")
+    seg2 = ra[ra.find("def _ch_import_stf"):ra.find("def _ch_place_luminaires")]
+    assert 'params.get("target_pid")' in seg2, "_ch_import_stf 没有透传 target_pid"
+
+    t = _src(UIA / "dialux_driver.ps1")
+    assert "[int]$TargetPid" in t, "dialux_driver.ps1 没有 TargetPid 参数"
+    assert "mainArea" in t, "dialux_driver.ps1 没有按最大顶层窗口定位"
