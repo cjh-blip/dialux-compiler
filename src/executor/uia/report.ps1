@@ -1951,6 +1951,17 @@ if ($printerOk) {
     [RP.U]::WMark('gate-save-appear')
     $hSave = Wait-Dialog $DialogTimeoutMs $hDlg1 'report-save'     # the save window is the NEXT dialog
     if ($hSave -eq [IntPtr]::Zero) { Fail 'report-save' 'save-dialog-not-found' }
+    # Diagnostic hook (read-only, guarded by -DumpScript): the SAVE dialog is
+    # open -- dump its structure and exit before any fill/click. No-op by
+    # default. Scope 'printdialog' is reused: the dump script photographs the
+    # top #32770 dialog, whatever its title.
+    if ($DumpScript -ne '' -and $PauseAfterStage -eq 'savedialog') {
+        $dumpArgs = @{ Scope = 'printdialog'; ProcessName = $ProcessName; TargetPid = $TargetPid }
+        if ($DumpOutFile -ne '') { $dumpArgs['OutFile'] = $DumpOutFile }
+        & $DumpScript @dumpArgs
+        Emit 'report-dump' 'ok' 'scope=savedialog'
+        exit 0
+    }
     [RP.U]::WDisarm()
     # Twenty-first batch: success detail must carry the RECORD, not an
     # inference -- read-back text, resolved index and the rect line (geom

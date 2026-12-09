@@ -252,5 +252,33 @@ try {
         Emit ("UIALIST-ITEM idx={0} name='{1}' sel={2}" -f $i, (Get-UiaName $e), $sel)
     }
 } catch { }
+# UIA edits and combos inside the dialog (read-only): aid, name, current value
+# -- the save dialog's filename field lives in one of these, and which fill
+# leg renders is decided from this dump, not guessed.
+try {
+    $dlgEl2 = [System.Windows.Automation.AutomationElement]::FromHandle($dialog)
+    $edCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::Edit)
+    $edits = $dlgEl2.FindAll([System.Windows.Automation.TreeScope]::Descendants, $edCond)
+    Emit ("UIAEDITS count={0}" -f $edits.Count)
+    for ($i = 0; $i -lt $edits.Count; $i++) {
+        $e = $edits.Item($i)
+        $val = 'na'
+        try { $vp2 = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); $val = [string]$vp2.Current.Value } catch { }
+        Emit ("UIAEDIT idx={0} aid='{1}' name='{2}' value='{3}' rect={4}" -f $i, (Get-UiaAid $e), (Get-UiaName $e), (Esc $val), (Get-UiaRect $e))
+    }
+    $cbCond = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+        [System.Windows.Automation.ControlType]::ComboBox)
+    $cbos = $dlgEl2.FindAll([System.Windows.Automation.TreeScope]::Descendants, $cbCond)
+    Emit ("UIACOMBOS count={0}" -f $cbos.Count)
+    for ($i = 0; $i -lt $cbos.Count; $i++) {
+        $e = $cbos.Item($i)
+        $val = 'na'
+        try { $vp3 = $e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern); $val = [string]$vp3.Current.Value } catch { }
+        Emit ("UIACOMBO idx={0} aid='{1}' name='{2}' value='{3}' rect={4}" -f $i, (Get-UiaAid $e), (Get-UiaName $e), (Esc $val), (Get-UiaRect $e))
+    }
+} catch { }
 Emit 'DUMP result=printdialog-done'
 exit 0

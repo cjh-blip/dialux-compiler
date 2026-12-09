@@ -513,11 +513,13 @@ def test_report_ps1_dump_hook_is_guarded_and_readonly():
     pb = _param_block(REPORT_PS1)
     for name in ("DumpScript", "PauseAfterStage", "DumpOutFile"):
         assert f"${name}" in pb, f"-{name} 未在 param 块声明"
-    # 默认关闭：判据是 $DumpScript -ne ''，两个暂停点各一处
+    # 默认关闭：判据是 $DumpScript -ne ''，三个暂停点各一处
     assert "$DumpScript -ne ''" in t, "钩子必须默认关闭"
-    assert t.count("$DumpScript -ne ''") == 2, "两个暂停点各一处钩子"
+    assert t.count("$DumpScript -ne ''") == 3, "三个暂停点各一处钩子"
     assert "$PauseAfterStage -eq 'report-mode'" in t
     assert "$PauseAfterStage -eq 'printdialog'" in t
+    assert "$PauseAfterStage -eq 'savedialog'" in t
+    assert "scope=savedialog" in t, "savedialog 钩子回执带独立 scope"
     # 钩子只调只读 dump，且带 scope / 输出路径（hashtable 展开，按名绑定）
     assert "Scope = 'toolbar'" in t and "Scope = 'printdialog'" in t
     assert "['OutFile']" in t
