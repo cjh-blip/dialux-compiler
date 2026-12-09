@@ -1048,11 +1048,28 @@ if ($proc -eq $null) { Fail 'report-mode' 'no-window-process' }
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $pc = New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $proc.Id)
-$main = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $pc)
+# WMI-launched evo hands MainWindowHandle to a 76x35 helper window; FindFirst can
+# return that helper BEFORE the real workspace window, and the mode bar lives in
+# the real window (clean_launch docstring + 2026-12-09 no-tabrow). Pick the
+# LARGEST top-level window, matching dialux_driver.ps1, not the first.
+$tops = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $pc)
+$main = $null
+$mainArea = 0.0
+for ($topIdx = 0; $topIdx -lt $tops.Count; $topIdx++) {
+    $topEl = $tops.Item($topIdx)
+    $topRect = $null
+    try { $topRect = $topEl.Current.BoundingRectangle } catch { }
+    if ($topRect -eq $null) { continue }
+    $topArea = [double]$topRect.Width * [double]$topRect.Height
+    if ($topArea -gt $mainArea) { $mainArea = $topArea; $main = $topEl }
+}
 if ($main -eq $null) { Fail 'report-mode' 'main-window-not-found' }
 
 # Re-acquire the foreground window right before any click (2026-10-08 lesson).
-$hMain = [IntPtr]$proc.MainWindowHandle
+# Use the REAL window handle ($main), not MainWindowHandle (the 76x35 helper).
+$hMain = [IntPtr]::Zero
+try { $hMain = [IntPtr]$main.Current.NativeWindowHandle } catch { }
+if ($hMain -eq [IntPtr]::Zero) { $hMain = [IntPtr]$proc.MainWindowHandle }
 $hFg = [RP.U]::GetForegroundWindow()
 $tidFg = 0
 if ($hFg -ne [IntPtr]::Zero) { [void][RP.U]::GetWindowThreadProcessId($hFg, [ref]$tidFg) }
