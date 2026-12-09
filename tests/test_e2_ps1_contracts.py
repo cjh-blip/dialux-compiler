@@ -579,6 +579,25 @@ def test_report_ps1_msaa_select_uses_accselect_not_default_action():
     assert "msaa-accdo-fallback" in body, "兜底路径要打独立 via 标签"
 
 
+def test_report_ps1_save_click_nonblocking_and_replace_confirm():
+    r"""件8：保存点击改 ABORTIFHUNG + 「文件已存在」替换确认处理。
+
+    2026-12-09 用户截图实锤：打印到 PDF 全链已通，最后卡点是旧 PDF 已存在 →
+    Windows 弹「确认另存为」→ 保存按钮的无超时 SendMessage 阻塞在模态框上 →
+    主线程挂死（gate-save-appear）。修：保存点击改 SendMessageTimeout
+    (ABORTIFHUNG)，关窗循环里认替换确认框（仅 DIALux pid 的前台窗）并按 是(Y)
+    （GetDlgItem(6)=IDYES 先、UIA Invoke 兜底）。"""
+    t = _src(REPORT_PS1)
+    assert "[void][RP.U]::SendMessage($saveBtn, 0x00F5" not in t, \
+        "保存点击不能再用无超时 SendMessage（模态框会挂死主线程）"
+    assert "SendMessageTimeout($saveBtn, 0x00F5" in t, "保存点击要走 ABORTIFHUNG"
+    assert "$replaceHandled" in t
+    assert "GetDlgItem($hFg2, 6)" in t, "经典对话框 Yes=IDYES(6)"
+    assert "0x662F" in t, "是(Y) 的 char 码在场（ASCII-only 文件）"
+    assert "GetWindowThreadProcessId($hFg2" in t, "确认框必须归属 DIALux pid 才点"
+    assert "replace=" in t, "失败现场带 replace 状态"
+
+
 def test_report_ps1_step_watchdog_and_stage_timeouts():
     r"""第十二批组1（第十一枪挂死 2/2、600s 看门狗前无码面）：死区必须换成码
     面——阻塞场景必须 Fail 在内层超时码 printer-step-hang-timeout，绝不允许
