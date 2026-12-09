@@ -80,7 +80,8 @@ def _ch_import_stf(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool
     stf = params.get("stf")
     if not stf:
         raise ValueError("缺参数 stf（STF 文件路径）")
-    events = run_import(stf, on_step=emit, cancel_check=cancel)
+    events = run_import(stf, on_step=emit, cancel_check=cancel,
+                        target_pid=int(params.get("target_pid") or 0))
     ok = succeeded(events)
     return ok, {"steps": len(events), "stf": str(stf)}, "" if ok else _events_err(events)
 

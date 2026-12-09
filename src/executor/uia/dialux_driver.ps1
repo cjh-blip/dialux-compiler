@@ -17,6 +17,10 @@
 param(
     [Parameter(Mandatory = $true)][string]$StfPath,
     [string]$ProcessName = 'DIALux_x64',
+    # 0 = pick by name (old behaviour); >0 = operate on exactly this process.
+    # A WMI-launched evo exposes a 76x35 helper as its "main window", so a
+    # name-based lookup plus MainWindowHandle points at the wrong element.
+    [int]$TargetPid = 0,
     [int]$TimeoutMs = 15000
 )
 
@@ -41,6 +45,8 @@ Add-Type -Namespace Win -Name U -MemberDefinition @'
 [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
 [DllImport("user32.dll", CharSet=CharSet.Auto)] public static extern bool SetWindowText(IntPtr h, string s);
 [DllImport("user32.dll", EntryPoint="SendMessage")] public static extern IntPtr SendMessage(IntPtr h, int msg, IntPtr w, IntPtr l);
+[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int nCmdShow);
+[DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr h);
 [DllImport("user32.dll", CharSet=CharSet.Auto, EntryPoint="GetWindowText")] public static extern int GetWindowTextStr(IntPtr h, System.Text.StringBuilder s, int n);
 [DllImport("user32.dll", CharSet=CharSet.Auto, EntryPoint="SendMessageTimeout")] public static extern IntPtr SendMessageTimeout(IntPtr h, int msg, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
 '@
@@ -172,14 +178,37 @@ function Find-ErrorModal([int]$ownerPid, [int]$timeout) {
 if (-not (Test-Path -LiteralPath $StfPath)) { Fail 'attach' 'stf-missing' }
 $full = (Resolve-Path -LiteralPath $StfPath).Path
 
-$proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
-        Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+if ($TargetPid -gt 0) {
+    $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
+} else {
+    $cands = @(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue)
+    $proc = $cands | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if ($proc -eq $null -and $cands.Count -gt 0) {
+        # MainWindowHandle = 0 does NOT mean "no window": a WMI-launched evo
+        # has no resolvable main window. Fall back to any process and let the
+        # "largest top-level element" check below decide.
+        $proc = $cands | Select-Object -First 1
+    }
+}
 if ($proc -eq $null) { Fail 'attach' 'no-window-process' }
 
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $pidCond = New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $proc.Id)
-$main = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $pidCond)
+# Never trust the first top-level window: under WMI launch the OS lists a
+# 76x35 helper first and FindFirst would return it instead of the real frame.
+# Take every top-level window owned by the pid and keep the largest.
+$main = $null
+$mainArea = 0
+$kids = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $pidCond)
+for ($ki = 0; $ki -lt $kids.Count; $ki++) {
+    $ke = $kids.Item($ki)
+    try {
+        $kr = $ke.Current.BoundingRectangle
+        $ka = [double]$kr.Width * [double]$kr.Height
+        if ($ka -gt $mainArea) { $mainArea = $ka; $main = $ke }
+    } catch { }
+}
 if ($main -eq $null) { Fail 'attach' 'main-window-not-found' }
 Emit 'attach' 'ok' ("pid=" + $proc.Id)
 
@@ -197,9 +226,13 @@ try {
 # ImportStf stayed absent from the UIA tree for the full 15 s poll.
 # The documented workaround is to attach our input queue to the current
 # foreground thread first, which makes us a legitimate requester.
-$hMain = [IntPtr]$proc.MainWindowHandle
+$hMain = [IntPtr]::Zero
+try { $hMain = [IntPtr]$main.Current.NativeWindowHandle } catch { }
+if ($hMain -eq [IntPtr]::Zero) { $hMain = [IntPtr]$proc.MainWindowHandle }
 $fgOk = $false
-for ($try = 0; $try -lt 3 -and -not $fgOk; $try++) {
+for ($try = 0; $try -lt 5 -and -not $fgOk; $try++) {
+    [void][Win.U]::ShowWindow($hMain, 9)   # SW_RESTORE: undo minimize/maximize
+    [void][Win.U]::BringWindowToTop($hMain)
     $hFg = [Win.U]::GetForegroundWindow()
     $tidFg = 0
     if ($hFg -ne [IntPtr]::Zero) { [void][Win.U]::GetWindowThreadProcessId($hFg, [ref]$tidFg) }
@@ -211,8 +244,19 @@ for ($try = 0; $try -lt 3 -and -not $fgOk; $try++) {
     [void][Win.U]::SetForegroundWindow($hMain)
     if ($attached) { [void][Win.U]::AttachThreadInput($tidMe, $tidFg, $false) }
     $sw0 = [Diagnostics.Stopwatch]::StartNew()
-    while ($sw0.ElapsedMilliseconds -lt 1500) {
+    while ($sw0.ElapsedMilliseconds -lt 2000) {
         Start-Sleep -Milliseconds 120
+        if ([Win.U]::GetForegroundWindow() -eq $hMain) { $fgOk = $true; break }
+    }
+}
+if (-not $fgOk) {
+    # A desktop helper (Fences / desktop organizers etc.) can hold other
+    # windows on top and refuse our foreground change. Give the human up to
+    # 20 s to click DIALux once, then keep checking whether it became the
+    # foreground window.
+    $swWait = [Diagnostics.Stopwatch]::StartNew()
+    while ($swWait.ElapsedMilliseconds -lt 20000) {
+        Start-Sleep -Milliseconds 500
         if ([Win.U]::GetForegroundWindow() -eq $hMain) { $fgOk = $true; break }
     }
 }
