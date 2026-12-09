@@ -300,6 +300,9 @@ def export_report(
     target_pid: int = 0,
     cancel_check: Optional[callable] = None,
     on_step: Optional[callable] = None,
+    dump_script: str = "",
+    dump_stage: str = "",
+    dump_out: str = "",
     **id_overrides: str,
 ) -> List[StepEvent]:
     """驱动 DIALux 报表打印链，产出 PDF（真机段，未验证）。
@@ -341,6 +344,16 @@ def export_report(
         val = id_overrides.get(key)
         if val:
             cmd += [flag, str(val)]
+
+    # 诊断暂停钩子（只读）：显式传 dump_script 时，report.ps1 会在 dump_stage
+    # （report-mode / printdialog）调 report_page_dump.ps1 落盘证据后退出，不再
+    # 打印。默认全空 = 主链行为不变。
+    if dump_script:
+        cmd += ["-DumpScript", dump_script]
+    if dump_stage:
+        cmd += ["-PauseAfterStage", dump_stage]
+    if dump_out:
+        cmd += ["-DumpOutFile", dump_out]
 
     crumb = out.parent / (out.stem + "_printer_crumb.txt")
     stderr_path = out.parent / (out.stem + "_ps1_stderr.log")
