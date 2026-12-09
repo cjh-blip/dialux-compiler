@@ -3,17 +3,13 @@
 > 一套 Windows 桌面自动化框架，用于驱动**没有 API 的专业软件**。
 > DIALux 是第一个落地用例。
 
-![架构总览](docs/architecture.png)
+![六步真机链](docs/pipeline.png)
 
 ## 它能解决什么问题
 
-很多专业软件没有 API，只有 GUI。想自动化它们，传统做法是三选一：
+很多专业软件没有 API，只有 GUI。想自动化它们，传统做法有三条，每条都栽过：
 
-| 做法 | 问题 |
-|---|---|
-| 纯坐标点击 | 窗口一动就失灵 |
-| 图像识别 | 慢、脆、难维护 |
-| 人工操作 | 慢，且不可复现 |
+![没有 API 的软件，四条路](docs/routes.png)
 
 **本项目走第四条路：以 UIA 元素树为主，坐标/OCR 为辅，把「操作」抽象成可计划、可重放的动作序列。**
 
@@ -58,7 +54,10 @@ python scripts/demo_run.py --dwg tests/fixtures/sample_room.dxf --dwg-lighting t
 ## 实测状态
 
 - **2026-12-09（光枢 v0.6.6）**：真机四步全绿——建房间 → 导入型号（`catalog got=LEDPanelRc…`）→ 落灯 12/12 → 计算并导出报告 PDF（`Ē=516 lx`、`U₀=0.52`）。本轮修掉四个驱动侧真 bug：主窗口改取最大顶层窗、打印机选择改 `accSelect(TAKEFOCUS|TAKESELECTION)`、保存点击改 `SendMessageTimeout+ABORTIFHUNG` 并处理替换确认框、报表模式页签删掉写死的 `Top>130` 位置阈值；另堵掉「缺型号静默选目录第一项」的假成功（曾落 20 lm 占位灯 → 1.87 lx）。
-- 251 个测试：干净 clone **248 passed / 3 skipped**（跳过项为缺 build/ 运行产物；2026-10-12 复核）
+
+![同一个「全绿」回执，两种真相](docs/honesty.png)
+
+- 559 个测试：**559 passed / 3 skipped**（2026-12-09 复核；跳过项为缺 build/ 运行产物，gitignore 的东西不进仓）
 - DIALux evo 14.0 真机跑通：菜单导航 → 文件对话框 → 导入 → 保存
 - 房间几何通过 STF 落地，顶点回环 11/11
 - **STF 默认写 GBK/CP936**（2026-10-08 真机结论）：DIALux 按 CP936 读文本，写 UTF-8 会让中文房名变乱码；
