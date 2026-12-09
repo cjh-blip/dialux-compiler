@@ -74,11 +74,16 @@
   与 `Update check beendet`），窗口出现 ≠ 可操作。
 - **不要用 `MainWindowHandle` 定位 DIALux 主窗口**。WMI 启动时系统会把它判给
   一个 76×35 的辅助窗口，按它找子孙控件永远失败。取该 pid 面积最大的顶层 UIA 元素。
+  同理 `FindFirst(Children, pid)` 也会先命中那个 76×35 helper 窗（2026-12-09 `report.ps1`
+  因此 no-tabrow）：必须 `FindAll(Children)` 后按 `BoundingRectangle` 面积取最大，不是取第一个。
 - **UIA 的文本「回读」不能当写入成功的判据**（2026-11-26 截图实证）：shell 对话框
   把编辑框寄宿在 XAML 里，`WM_SETTEXT` 写得进去、画面也渲染出来，
   但 `GetWindowText` 与 UIA 读回**都是空**。判据只能是"下一步发生了什么"。
 - **不许用同步 `SendMessage` 驱动 DIALux 对话框**：目标线程一忙就永不返回。
   用 `SendMessageTimeout` + `SMTO_ABORTIFHUNG`；要"点一下"就用 `PostMessage` 排队。
+  动作消息（BM_CLICK）同样会挂死：点保存按钮弹出「文件已存在」确认框时，按钮的 WM_COMMAND
+  阻塞在模态框上、`SendMessage` 永不返回（2026-12-09 `gate-save-appear` 挂死）。动作消息也走
+  `SendMessageTimeout(SMTO_ABORTIFHUNG)`，弹出来的模态框交给后续循环识别并应答。
 - **不许用 `while` 循环包 UIA `FindFirst` 来"等"**：单次调用可阻塞 121 s，
   循环里的时间判断根本执行不到。要么单次尝试后明确失败，要么把等待交给外部看门狗。
 - **长驻子进程必须有看门狗**：只在读到 EOF 之后才 `wait(timeout)` 是假超时。
@@ -88,6 +93,18 @@
   的结论必须标明当前处于哪个界面状态、还试过哪些。同理，改一条旧结论时要 grep 全库旧断言
   一次性改完——本次三份文档各留一套说法（不需要点画布 / 选中后不可改 / 唯一脆点），
   差点让下一个人按错的那份动手。
+
+- **MSAA 列表项选中用 `accSelect(TAKEFOCUS|TAKESELECTION)`，不是 `accDoDefaultAction`**
+  （2026-12-09 真机实锤）：打印对话框的打印机列表是 SysListView32，条目 MSAA「默认动作」
+  是双击不是选中——`accDoDefaultAction` 选中没落住，打印发去默认实体打印机，另存窗永不出现
+  （`gate-save-appear` 卡死）。列表对象的 `accSelect(3, childIdx)`（TAKEFOCUS=1|
+  TAKESELECTION=2，合 3）才是契约级选中；`accDoDefaultAction` 只作最后兜底并打独立 via 标签。
+- **「落灯 N 盏 / placed=N」回执不证明落对了型号**（2026-12-09：回执 `placed=12` 但 12 盏全是
+  20 lm 占位灯、照度 1.87 lx）。型号选择器（`prototype`）为空时旧代码静默选目录第一项。
+  缺型号必须人话失败并带目录清单，不许兜底猜——这是「假成功」的一种。
+- **「无灯解析」≠「剥掉所有灯」**（2026-12-09）：`dxf_lum=None` 只跳过独立灯具图，布局图自身
+  画的灯符号仍进 IR → 无灯 STF 其实 `NrLums=3` → DIALux 里 3 个红标记。要真正无灯，
+  导 STF 前显式清空 `space.luminaires`，并回读 STF 的 `NrLums` 断言为 0。
 
 ## MVP 路线
 
