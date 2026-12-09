@@ -18,6 +18,7 @@ UGR_PY = UIA / "ugr.py"
 REPORT_PS1 = UIA / "report.ps1"
 REPORT_PY = UIA / "report.py"
 SAVEAS_PROBE = UIA / "saveas_probe.ps1"
+REPORT_PAGE_DUMP = UIA / "report_page_dump.ps1"
 PLACE_AT_PS1 = UIA / "place_luminaire_at.ps1"
 E2_PS1 = (DRIVER_PS1, LUMINAIRE_PS1, UGR_PS1, REPORT_PS1, SAVEAS_PROBE)
 
@@ -42,7 +43,7 @@ def test_all_e2_ps1_are_pure_ascii():
     luminaire.ps1 带 **150 字节历史中文注释**（266-267 行，非本批引入、
     且它在真机上跑通过），本批不许再涨——新注释一律英文。
     """
-    for p in (DRIVER_PS1, UGR_PS1, REPORT_PS1, SAVEAS_PROBE, PLACE_AT_PS1):
+    for p in (DRIVER_PS1, UGR_PS1, REPORT_PS1, SAVEAS_PROBE, REPORT_PAGE_DUMP, PLACE_AT_PS1):
         bad = [(i, b) for i, b in enumerate(p.read_bytes()) if b >= 128]
         assert not bad, f"{p.name} 含 {len(bad)} 个非 ASCII 字节，首个在偏移 {bad[0][0]}"
     lum_bad = sum(1 for b in LUMINAIRE_PS1.read_bytes() if b >= 128)
@@ -467,6 +468,36 @@ def test_saveas_probe_is_readonly():
     for tok in (".Invoke(", "Invoke()", "mouse_event", "SetCursorPos",
                 "0x00F5", "BM_CLICK", "PostMessage", "SendKeys",
                 "LVM_SETITEMSTATE"):
+        assert tok not in src, f"只读探针不得出现 {tok}"
+
+
+def test_report_page_dump_is_readonly():
+    r"""件3：报表页/打印对话框的只读证据 dump（report_page_dump.ps1）。
+
+    目标：一次真机把两个开放问题定死——报表工具栏有没有 SaveAs/导出按钮、
+    打印对话框现在长什么样（类名/子控件/打印机列表/当前选中项、是否含
+    "Microsoft Print to PDF"）。零动作：只读 UIA Current + MSAA acc* +
+    Win32 class/text/rect + 默认打印机查询；任何点击/选择/写值/鼠标/动作消息
+    都不许出现（含 .Select(、SetValue、SetWindowText、SendMessage、BM_CLICK、
+    SetCursorPos、mouse_event、SetDefaultPrinter、SetForegroundWindow）。"""
+    src = _src(REPORT_PAGE_DUMP)
+    raw = REPORT_PAGE_DUMP.read_bytes()
+    bad = [b for b in raw if b >= 128]
+    assert not bad, f"report_page_dump.ps1 含 {len(bad)} 个非 ASCII 字节"
+    # 结构：两个 scope + 锚 + 输出行格式 + 编码声明
+    assert "ValidateSet('toolbar', 'printdialog')" in src
+    assert "ButtonPrintDocument" in src, "锚＝实测报表工具栏打印按钮 id"
+    assert "BTN name=" in src and "ANCHOR aid=" in src, "工具栏输出行格式在场"
+    assert "KID id=" in src and "MSAA-ITEM" in src, "打印对话框子控件/MSAA 输出行在场"
+    assert "UIALIST-ITEM" in src, "UIA 列表项输出行在场"
+    assert "DEFPRINTER" in src and "GetDefaultPrinterW" in src, "默认打印机只读查询在场"
+    assert "OutputEncoding" in src, "输出编码声明（Name 为本地化中文）"
+    # 只读铁证：零动作
+    for tok in (".Invoke(", "Invoke()", "mouse_event", "SetCursorPos",
+                "0x00F5", "BM_CLICK", "PostMessage", "SendKeys",
+                "LVM_SETITEMSTATE", ".Select(", "SetValue", "SetWindowText",
+                "SetForegroundWindow", "SetDefaultPrinter", "SendMessage",
+                "keybd_event"):
         assert tok not in src, f"只读探针不得出现 {tok}"
 
 
