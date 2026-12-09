@@ -600,6 +600,15 @@ def test_report_ps1_save_click_nonblocking_and_replace_confirm():
     assert "replace=" in t, "失败现场带 replace 状态"
 
 
+def test_report_ps1_mode_tab_fastpath_not_position_bound():
+    r"""2026-12-09 真机：模式栏被顶低（Top≈158>130）时，fast-path 的
+    `Top -gt 130` 写死过滤把全部模式页签 skip 掉 → 掉到像素词扫 →
+    modebar-scan-miss。按名匹配（OutputMode/ExportMode）本身唯一，删掉位置过滤。"""
+    t = _src(REPORT_PS1)
+    assert "$trc.Top -gt 130" not in t, "写死的位置过滤必须移除"
+    assert "$tnm.IndexOf('OutputMode')" in t and "$tnm.IndexOf('ExportMode')" in t, "按名匹配仍在"
+
+
 def test_report_ps1_step_watchdog_and_stage_timeouts():
     r"""第十二批组1（第十一枪挂死 2/2、600s 看门狗前无码面）：死区必须换成码
     面——阻塞场景必须 Fail 在内层超时码 printer-step-hang-timeout，绝不允许
