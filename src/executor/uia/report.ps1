@@ -33,7 +33,12 @@ param(
     [string]$SaveButtonId = '',
     [string]$BreadCrumbPath = '',   # 13th batch: breadcrumb file for ARMED/STAGE/HEART/FACE (empty = %TEMP% default)
     # >0 = operate on exactly this process (WMI-launched evo has MainWindowHandle=0)
-    [int]$TargetPid = 0
+    [int]$TargetPid = 0,
+    # diagnostic hook: run this READ-ONLY dump and exit at PauseAfterStage
+    # ('' = disabled; 'report-mode' | 'printdialog'). No-op on the proven path.
+    [string]$DumpScript = '',
+    [string]$PauseAfterStage = '',
+    [string]$DumpOutFile = ''
 )
 $ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName UIAutomationClient
@@ -1628,6 +1633,18 @@ if ($printBtn -ne 1) {
 }
 Emit 'report-mode' 'ok' ("via=modebar-scan word={0} click={1} selected='{2}' same={3} print_btn=1 legacy={4} tfind={5} rows='{6}' row='{7}'" -f $hitWord, $clickVia, (Esc $selName), $sameRid, $legacy, $tfind, $rowsScene, $rowGeo)
 
+# Diagnostic hook (read-only, guarded by -DumpScript): dump the report toolbar
+# and exit before anything is printed. Default (-DumpScript='') is a no-op, so
+# the proven main path is unchanged. report_page_dump.ps1 only reads
+# UIA/MSAA/Win32 properties; it never clicks, chooses, or writes.
+if ($DumpScript -ne '' -and $PauseAfterStage -eq 'report-mode') {
+    $dumpArgs = @('-Scope', 'toolbar', '-ProcessName', $ProcessName, '-TargetPid', $TargetPid)
+    if ($DumpOutFile -ne '') { $dumpArgs += @('-OutFile', $DumpOutFile) }
+    & $DumpScript @dumpArgs
+    Emit 'report-dump' 'ok' 'scope=toolbar'
+    exit 0
+}
+
 # ------------------------------------------------------- 2) trigger print
 # Measured 2026-10-19 E2: the entry id is ButtonPrintDocument, and a raw
 # Find-IdPattern 'Print' ambiguously hits ReportModePrint (a radio button), so
@@ -1684,6 +1701,15 @@ if ($crumb -eq '') { $crumb = (Join-Path $env:TEMP 'dialux_report_printer_crumb.
 [RP.U]::WMark('wait-dialog')
 $hDlg1 = Wait-Dialog $DialogTimeoutMs ([IntPtr]::Zero) 'report-printer'
 if ($hDlg1 -eq [IntPtr]::Zero) { Fail 'report-printer' 'print-dialog-not-found' }
+# Diagnostic hook (read-only, guarded by -DumpScript): the print (or save)
+# dialog is open -- dump it and exit before any printer work. No-op by default.
+if ($DumpScript -ne '' -and $PauseAfterStage -eq 'printdialog') {
+    $dumpArgs = @('-Scope', 'printdialog', '-ProcessName', $ProcessName, '-TargetPid', $TargetPid)
+    if ($DumpOutFile -ne '') { $dumpArgs += @('-OutFile', $DumpOutFile) }
+    & $DumpScript @dumpArgs
+    Emit 'report-dump' 'ok' 'scope=printdialog'
+    exit 0
+}
 [RP.U]::WTarget($hDlg1)
 [RP.U]::WMark('uia-dialog-text')
 $uiaHex = ('0x{0:x}' -f $hDlg1.ToInt64())

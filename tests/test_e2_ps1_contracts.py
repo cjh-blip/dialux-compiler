@@ -501,6 +501,33 @@ def test_report_page_dump_is_readonly():
         assert tok not in src, f"只读探针不得出现 {tok}"
 
 
+def test_report_ps1_dump_hook_is_guarded_and_readonly():
+    r"""件4：report.ps1 的诊断暂停钩子（-DumpScript / -PauseAfterStage）。
+
+    钩子默认关闭（$DumpScript='' 时整段不走），只在两个纯诊断点退出——
+    report-mode（报表页已开、还没点打印）与 printdialog（打印对话框已开、
+    还没做任何打印机动作）——退出前把现场交给只读的 report_page_dump.ps1。
+    主链（ButtonPrintDocument 的 Invoke、打印对话框的 0x00F5 BM_CLICK）不许
+    被钩子改动。"""
+    t = _src(REPORT_PS1)
+    pb = _param_block(REPORT_PS1)
+    for name in ("DumpScript", "PauseAfterStage", "DumpOutFile"):
+        assert f"${name}" in pb, f"-{name} 未在 param 块声明"
+    # 默认关闭：判据是 $DumpScript -ne ''，两个暂停点各一处
+    assert "$DumpScript -ne ''" in t, "钩子必须默认关闭"
+    assert t.count("$DumpScript -ne ''") == 2, "两个暂停点各一处钩子"
+    assert "$PauseAfterStage -eq 'report-mode'" in t
+    assert "$PauseAfterStage -eq 'printdialog'" in t
+    # 钩子只调只读 dump，且带 scope / 输出路径
+    assert "'-Scope', 'toolbar'" in t and "'-Scope', 'printdialog'" in t
+    assert "'-OutFile'" in t
+    assert "report-dump" in t, "钩子退出前发 report-dump 回执"
+    # 主链顺序不被破坏
+    assert t.index("$PauseAfterStage -eq 'report-mode'") < t.index("# ------------------------------------------------------- 2) trigger print")
+    assert t.index("$PauseAfterStage -eq 'printdialog'") > t.index("'print-dialog-not-found'")
+    assert t.index("$PauseAfterStage -eq 'printdialog'") < t.index("[void][RP.U]::SendMessage($hPrint, 0x00F5")
+
+
 def test_report_ps1_step_watchdog_and_stage_timeouts():
     r"""第十二批组1（第十一枪挂死 2/2、600s 看门狗前无码面）：死区必须换成码
     面——阻塞场景必须 Fail 在内层超时码 printer-step-hang-timeout，绝不允许
