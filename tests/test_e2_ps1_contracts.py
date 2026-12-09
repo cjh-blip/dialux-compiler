@@ -528,6 +528,20 @@ def test_report_ps1_dump_hook_is_guarded_and_readonly():
     assert t.index("$PauseAfterStage -eq 'printdialog'") < t.index("[void][RP.U]::SendMessage($hPrint, 0x00F5")
 
 
+def test_report_py_dump_flags_plumbed_to_ps1():
+    r"""件5：report.py 的 dump_script/dump_stage/dump_out 显式参数 → -DumpScript/
+    -PauseAfterStage/-DumpOutFile 透传（诊断暂停钩子的 py 侧）。默认全空主链不动；
+    参数必须在 **id_overrides 之前声明，否则会被 catch-all 吞掉、透传不出去。"""
+    py = _src(REPORT_PY)
+    for sig in ('dump_script: str = ""', 'dump_stage: str = ""', 'dump_out: str = ""'):
+        assert sig in py, f"report.py 缺显式参数 {sig}"
+    assert py.index('dump_script: str = ""') < py.index("**id_overrides"), \
+        "dump 参数必须声明在 **id_overrides 之前（否则进 catch-all 出不去）"
+    assert '"-DumpScript", dump_script' in py
+    assert '"-PauseAfterStage", dump_stage' in py
+    assert '"-DumpOutFile", dump_out' in py
+
+
 def test_report_ps1_step_watchdog_and_stage_timeouts():
     r"""第十二批组1（第十一枪挂死 2/2、600s 看门狗前无码面）：死区必须换成码
     面——阻塞场景必须 Fail 在内层超时码 printer-step-hang-timeout，绝不允许
