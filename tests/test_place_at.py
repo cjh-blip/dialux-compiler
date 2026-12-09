@@ -659,3 +659,13 @@ def test_real_action_passes_evo_through() -> None:
     assert 'params.get("evo")' in src
     assert "skip_existing=bool(evo)" in src
     assert '"already": already' in src
+
+
+def test_place_ps1_refuses_missing_prototype() -> None:
+    r"""2026-12-09 真机：落灯清单不带 prototype 时，(first) 兜底静默落了
+    DIALux 占位灯（「请替换」20 lm，48 m2 只有 1.87 lx，回执却 placed=12）。
+    空的 prototype 是调用方契约违约，必须人话失败并带目录条目清单，不许猜。"""
+    src = PLACE_PS1.read_text(encoding="utf-8")
+    assert "prototype-missing" in src, "缺型号的失败码不在"
+    assert "$matchedBy = '(first)'" not in src, "(first) 静默兜底必须已移除"
+    assert "have=" in src, "失败要带目录条目清单"

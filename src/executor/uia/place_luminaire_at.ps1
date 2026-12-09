@@ -239,9 +239,16 @@ function SelectPrototype([string]$want) {
         }
         if ($found -ne $null) { break }
     }
-    if ($found -eq $null -and $cands.Count -eq 0 -and $items.Count -gt 0) {
-        $found = $items.Item(0)
-        $matchedBy = '(first)'
+    if ($found -eq $null -and $cands.Count -eq 0) {
+        # 2026-12-09 real-machine evidence: placements without a prototype let
+        # the old (first) fallback place whatever the catalog had selected --
+        # DIALux placeholder lamps ("please replace", 20 lm) landed in a 48 m2 room
+        # (1.87 lx) while the receipt still said placed=12. An empty prototype
+        # is a CALLER contract violation, not a guess candidate: fail loudly
+        # with the catalog names so the next caller can fix its payload.
+        CloseCatalog $btn
+        Emit 'catalog' 'fail' ('prototype-missing have=' + ($names -join ' | '))
+        return $false
     }
     if ($found -eq $null) {
         CloseCatalog $btn
