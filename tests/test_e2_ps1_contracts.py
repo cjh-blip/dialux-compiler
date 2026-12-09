@@ -518,9 +518,9 @@ def test_report_ps1_dump_hook_is_guarded_and_readonly():
     assert t.count("$DumpScript -ne ''") == 2, "两个暂停点各一处钩子"
     assert "$PauseAfterStage -eq 'report-mode'" in t
     assert "$PauseAfterStage -eq 'printdialog'" in t
-    # 钩子只调只读 dump，且带 scope / 输出路径
-    assert "'-Scope', 'toolbar'" in t and "'-Scope', 'printdialog'" in t
-    assert "'-OutFile'" in t
+    # 钩子只调只读 dump，且带 scope / 输出路径（hashtable 展开，按名绑定）
+    assert "Scope = 'toolbar'" in t and "Scope = 'printdialog'" in t
+    assert "['OutFile']" in t
     assert "report-dump" in t, "钩子退出前发 report-dump 回执"
     # 主链顺序不被破坏
     assert t.index("$PauseAfterStage -eq 'report-mode'") < t.index("# ------------------------------------------------------- 2) trigger print")

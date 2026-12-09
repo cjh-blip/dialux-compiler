@@ -1655,8 +1655,8 @@ Emit 'report-mode' 'ok' ("via=modebar-scan word={0} click={1} selected='{2}' sam
 # the proven main path is unchanged. report_page_dump.ps1 only reads
 # UIA/MSAA/Win32 properties; it never clicks, chooses, or writes.
 if ($DumpScript -ne '' -and $PauseAfterStage -eq 'report-mode') {
-    $dumpArgs = @('-Scope', 'toolbar', '-ProcessName', $ProcessName, '-TargetPid', $TargetPid)
-    if ($DumpOutFile -ne '') { $dumpArgs += @('-OutFile', $DumpOutFile) }
+    $dumpArgs = @{ Scope = 'toolbar'; ProcessName = $ProcessName; TargetPid = $TargetPid }
+    if ($DumpOutFile -ne '') { $dumpArgs['OutFile'] = $DumpOutFile }
     & $DumpScript @dumpArgs
     Emit 'report-dump' 'ok' 'scope=toolbar'
     exit 0
@@ -1721,8 +1721,8 @@ if ($hDlg1 -eq [IntPtr]::Zero) { Fail 'report-printer' 'print-dialog-not-found' 
 # Diagnostic hook (read-only, guarded by -DumpScript): the print (or save)
 # dialog is open -- dump it and exit before any printer work. No-op by default.
 if ($DumpScript -ne '' -and $PauseAfterStage -eq 'printdialog') {
-    $dumpArgs = @('-Scope', 'printdialog', '-ProcessName', $ProcessName, '-TargetPid', $TargetPid)
-    if ($DumpOutFile -ne '') { $dumpArgs += @('-OutFile', $DumpOutFile) }
+    $dumpArgs = @{ Scope = 'printdialog'; ProcessName = $ProcessName; TargetPid = $TargetPid }
+    if ($DumpOutFile -ne '') { $dumpArgs['OutFile'] = $DumpOutFile }
     & $DumpScript @dumpArgs
     Emit 'report-dump' 'ok' 'scope=printdialog'
     exit 0
