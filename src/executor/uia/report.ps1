@@ -1442,7 +1442,14 @@ if ($printBtn -eq 0) {
             try { $tnm = [string]$te.Current.Name } catch { continue }
             if ($tnm -eq '') { continue }
             try { $trc = $te.Current.BoundingRectangle } catch { }
-            if ($trc -eq $null -or $trc.Top -gt 130 -or $trc.Width -le 0) { continue }
+            # 2026-12-09: the old 'Top -gt 130' vertical filter assumed the mode
+            # bar sits near the top of the window. When a banner/ribbon pushed it
+            # down (real run: mode bar Top ~158), the fast path skipped every mode
+            # tab and report-mode fell to the pixel word scan -> modebar-scan-miss.
+            # The name match below ('OutputMode'/'ExportMode') is unique to the
+            # mode bar, so the vertical filter is removed; only a degenerate rect
+            # is skipped.
+            if ($trc -eq $null -or $trc.Width -le 0) { continue }
             $tx = [int]($trc.Left + $trc.Width / 2)
             # Output mode is where printing lives; Export is the other tab.
             if ($hitRep -eq $null -and $tnm.IndexOf('OutputMode') -ge 0) {
