@@ -561,6 +561,24 @@ def test_report_ps1_picks_largest_top_window_not_first():
         "旧「先取第一个顶层窗」不能复活"
 
 
+def test_report_ps1_msaa_select_uses_accselect_not_default_action():
+    r"""件7：打印机选择主路改 accSelect（SELFLAG_TAKEFOCUS|TAKESELECTION=3）。
+
+    2026-12-09 打印对话框 dump 实锤：列表是 SysListView32，条目的 MSAA 默认
+    动作是双击而非选中——旧 accDoDefaultAction 主路不保证选中，正是
+    gate-save-appear 的断链点（选中没落住 → 打印去了默认实体打印机 → 另存窗
+    永不出现）。accSelect 先试、get_accSelect 次之，accDoDefaultAction 只作
+    最后兜底且打独立 via 标签。"""
+    t = _src(REPORT_PS1)
+    body = t[t.index("function Select-MsaaItem"):t.index("function Get-MsaaItemRect")]
+    assert "$o.accSelect(3, $i)" in body, "主路必须是 accSelect(3, child)"
+    assert body.index("$o.accSelect(3, $i)") < body.index("msaa-accdo-fallback"), \
+        "accSelect 必须先于 accDoDefaultAction 兜底"
+    assert "msaa-accselect" in body and "msaa-getaccselect" in body, \
+        "两种 accSelect 调用形状都要有独立 via 标签"
+    assert "msaa-accdo-fallback" in body, "兜底路径要打独立 via 标签"
+
+
 def test_report_ps1_step_watchdog_and_stage_timeouts():
     r"""第十二批组1（第十一枪挂死 2/2、600s 看门狗前无码面）：死区必须换成码
     面——阻塞场景必须 Fail 在内层超时码 printer-step-hang-timeout，绝不允许
