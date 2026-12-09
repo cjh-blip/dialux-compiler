@@ -542,6 +542,25 @@ def test_report_py_dump_flags_plumbed_to_ps1():
     assert '"-DumpOutFile", dump_out' in py
 
 
+def test_report_ps1_picks_largest_top_window_not_first():
+    r"""件6：report.ps1 的 $main 定位改「最大顶层窗口」而非 FindFirst。
+
+    根因（2026-12-09 no-tabrow）：WMI 启动的 evo 会把 MainWindowHandle 交给
+    一个 76x35 的 helper 窗口，FindFirst(Children) 可能先命中这个 helper，
+    模式栏（ModeSelectionTabControl）在真实工作区窗口里 → 0 个 TabItem。
+    修 = FindAll(Children) 后按 BoundingRectangle 面积取最大（与
+    dialux_driver.ps1 / clean_launch 同款）；前景窗句柄也从 $main 拿，不再用
+    MainWindowHandle 当主窗。"""
+    t = _src(REPORT_PS1)
+    blk = t[t.index("$tops = $root.FindAll"):t.index("Fail 'report-mode' 'main-window-not-found'")]
+    assert "$root.FindAll([System.Windows.Automation.TreeScope]::Children, $pc)" in blk
+    assert "$topArea = [double]$topRect.Width * [double]$topRect.Height" in blk
+    assert "$topArea -gt $mainArea" in blk
+    assert "$main.Current.NativeWindowHandle" in t, "前景窗句柄要从 $main 拿，不是 MainWindowHandle"
+    assert "$main = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $pc)" not in t, \
+        "旧「先取第一个顶层窗」不能复活"
+
+
 def test_report_ps1_step_watchdog_and_stage_timeouts():
     r"""第十二批组1（第十一枪挂死 2/2、600s 看门狗前无码面）：死区必须换成码
     面——阻塞场景必须 Fail 在内层超时码 printer-step-hang-timeout，绝不允许
