@@ -2135,19 +2135,65 @@ $saveBtn = $null
 if ($SaveButtonId -ne '') { $saveBtn = [RP.U]::GetDlgItem($hSave, [int]$SaveButtonId) }
 else { $saveBtn = [RP.U]::GetDlgItem($hSave, 1) }    # measured: save = GetDlgItem(1)
 if ($saveBtn -eq [IntPtr]::Zero) { Fail 'report-save' 'save-button-not-found' }
-[void][RP.U]::SendMessage($saveBtn, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)  # BM_CLICK
+# BM_CLICK on Save can open the overwrite-confirm modal; a plain SendMessage
+# then blocks until that modal is dismissed (2026-12-09 screenshot-proven hang
+# at gate-save-appear). Deliver with ABORTIFHUNG so the close loop below can
+# answer the confirm; a no-confirm run returns instantly, same as before.
+$res0 = [UIntPtr]::Zero
+[void][RP.U]::SendMessageTimeout($saveBtn, 0x00F5, [UIntPtr]::Zero, [IntPtr]::Zero, 0x0002, 5000, [ref]$res0)
 
 # The dialog closes as soon as Save is accepted. If it is still up, the name
 # did not land (or an overwrite prompt is waiting) -- say that in 10 s instead
 # of waiting the whole file budget and reporting pdf-not-produced, which sends
 # the next person looking at the spooler.
 $closeSw = [Diagnostics.Stopwatch]::StartNew()
+$replaceHandled = 0
 while ($closeSw.ElapsedMilliseconds -lt 10000 -and [RP.U]::IsWindowVisible($hSave)) {
     [RP.U]::WMark('gate-save-close')
+    # Overwrite confirm ("replace file?") is a second #32770 owned by DIALux.
+    # The save button's click blocks in SendMessage while that modal is up, so
+    # the save click above is ABORTIFHUNG and THIS loop answers the confirm:
+    # GetDlgItem(6)=IDYES first (classic dialog), then UIA Invoke on the Yes
+    # button by its measured name (Yes(Y) char codes -- ASCII-only file). Only
+    # DIALux-owned foreground dialogs are ever touched.
+    if ($replaceHandled -eq 0) {
+        $hFg2 = [RP.U]::GetForegroundWindow()
+        if ($hFg2 -ne [IntPtr]::Zero -and $hFg2 -ne $hSave) {
+            $cpid = 0
+            [void][RP.U]::GetWindowThreadProcessId($hFg2, [ref]$cpid)
+            if ($cpid -eq $proc.Id) {
+                $hYes = [RP.U]::GetDlgItem($hFg2, 6)
+                if ($hYes -ne [IntPtr]::Zero) {
+                    [void][RP.U]::SafeSend($hYes, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                    $replaceHandled = 1
+                } else {
+                    $yesW = -join ([char[]]@(0x662F, 0x28, 0x59, 0x29))   # Yes(Y)
+                    try {
+                        $cf = [System.Windows.Automation.AutomationElement]::FromHandle($hFg2)
+                        $bc2 = New-Object System.Windows.Automation.PropertyCondition(
+                            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                            [System.Windows.Automation.ControlType]::Button)
+                        $cbtns = $cf.FindAll([System.Windows.Automation.TreeScope]::Descendants, $bc2)
+                        for ($bi = 0; $bi -lt $cbtns.Count; $bi++) {
+                            $bnm = ''
+                            try { $bnm = [string]$cbtns.Item($bi).Current.Name } catch { }
+                            if ($bnm.IndexOf($yesW) -ge 0) {
+                                try {
+                                    $cbtns.Item($bi).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                                    $replaceHandled = 1
+                                } catch { }
+                                break
+                            }
+                        }
+                    } catch { }
+                }
+            }
+        }
+    }
     Start-Sleep -Milliseconds 200
 }
 if ([RP.U]::IsWindowVisible($hSave)) {
-    Fail 'report-save' ("save-dialog-still-open via={0} hop={1}" -f $fillVia, $saveHop)
+    Fail 'report-save' ("save-dialog-still-open via={0} hop={1} replace={2}" -f $fillVia, $saveHop, $replaceHandled)
 }
 Emit 'report-save' 'ok' ("via={0} hop={1} path={2}" -f $fillVia, $saveHop, $PdfPath)
 
