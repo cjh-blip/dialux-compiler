@@ -84,15 +84,16 @@ def test_three_read_channels_and_their_timeouts():
 
 
 def test_selection_channels_and_rect_backup():
-    """组2-选：lv 主路 COM 双路由（read=msaa→accDoDefaultAction，
-    read=uia→SelectionItem.Select），交替备路，矩形备路＝accLocation
-    屏幕坐标＋物理点击（前台仍只夹在备路标记与备路点击之间）；回读＝
+    """组2-选：lv 主路 COM 双路由（read=msaa→accSelect(TAKEFOCUS|TAKESELECTION)，
+    兜底 accDoDefaultAction；read=uia→SelectionItem.Select），交替备路，矩形备路＝
+    accLocation 屏幕坐标＋物理点击（前台仍只夹在备路标记与备路点击之间）；回读＝
     整数索引 ListSelIndex（0x100C 安全消息）。cb/lb 整数消息路保留。"""
     t = _src()
     for fn in ("Select-MsaaItem", "Select-UiaItem", "Get-MsaaItemRect",
                "ConvertFrom-RectLine"):
         assert f"function {fn}" in t, f"选择/矩形函数 {fn} 不在"
-    assert "accDoDefaultAction" in t, "MSAA 默认动作＝选择"
+    assert "$o.accSelect(3, $i)" in t, "MSAA 主路＝accSelect(TAKEFOCUS|TAKESELECTION)"
+    assert "accDoDefaultAction" in t, "accDoDefaultAction 兜底仍在"
     assert "SelectionItemPattern" in t, "UIA SelectionItem.Select 路"
     assert "accLocation" in t, "矩形来源＝COM（替代 LVM_GETITEMRECT）"
     # 主路分流与整数回读（十八批：回读集中到双确认 helper，直调移入其中）

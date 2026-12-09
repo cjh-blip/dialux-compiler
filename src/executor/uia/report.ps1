@@ -768,12 +768,12 @@ function Read-EditTexts([IntPtr]$hDlg, [string[]]$kids) {
     return @{ names = $names; cnt = $cnt; err = $err }
 }
 function Select-MsaaItem([IntPtr]$h, [int]$i) {
-    # Selection route A (COM, safe): the item's MSAA default action IS select
-    # in the accessibility contract. Returns a via-tag string (no object
-    # crosses the runspace wall). Twentieth batch: $o MUST be initialised --
-    # [ref]$o throws in the runspace when the variable is undefined, which was
-    # the nineteenth shot's aofw-throw root cause; catches now carry the real
-    # exception text (first 80 chars) instead of a bare marker.
+    # Selection route A (COM, safe): accSelect(TAKEFOCUS|TAKESELECTION) is the
+    # contract-level select on the list object. Returns a via-tag string (no
+    # object crosses the runspace wall). Twentieth batch: $o MUST be
+    # initialised -- [ref]$o throws in the runspace when the variable is
+    # undefined, which was the nineteenth shot's aofw-throw root cause; catches
+    # now carry the real exception text (first 80 chars) instead of a marker.
     $hr = 0
     $o = $null
     try { $hr = [RP.U]::MsaaAccessibleH($h, [ref]$o) } catch { $m = [string]$_.Exception.Message; return ('aofw-throw:' + $m.Substring(0, [Math]::Min(80, $m.Length))) }
@@ -782,13 +782,32 @@ function Select-MsaaItem([IntPtr]$h, [int]$i) {
     $n = -1
     try { $n = [int]$o.accChildCount } catch { $m = [string]$_.Exception.Message; return ('childcount-fail:' + $m.Substring(0, [Math]::Min(80, $m.Length))) }
     if ($i -ge $n) { return ('idx-out-of-range n=' + $n) }
+    # 2026-12-09 real-machine dump: the print dialog's printer list is a
+    # SysListView32 whose item default action is double-click, NOT select --
+    # accDoDefaultAction therefore never reliably moved the selection
+    # (gate-save-appear chain: selection never stuck, print went to the
+    # default physical printer, no save dialog ever appeared). accSelect with
+    # SELFLAG_TAKEFOCUS(1)|SELFLAG_TAKESELECTION(2)=3 is the contract-level
+    # select on the LIST object; accDoDefaultAction survives only as the last
+    # fallback and carries its own via tag.
+    $selVia = ''
+    try {
+        $o.accSelect(3, $i)
+        $selVia = 'msaa-accselect'
+    } catch {
+        try {
+            $o.get_accSelect(3, $i)
+            $selVia = 'msaa-getaccselect'
+        } catch { }
+    }
+    if ($selVia -ne '') { return $selVia }
     try {
         $c = $o.accChild($i)
         if ($c -eq $null) { return 'child-null-no-object' }
         try { $c.accDoDefaultAction(0) } catch {
             try { $c.accDoDefaultAction() } catch { $m = [string]$_.Exception.Message; return ('accdo-fail:' + $m.Substring(0, [Math]::Min(80, $m.Length))) }
         }
-        return 'msaa-accdo'
+        return 'msaa-accdo-fallback'
     } catch { $m = [string]$_.Exception.Message; return ('accdo-throw:' + $m.Substring(0, [Math]::Min(80, $m.Length))) }
 }
 function Get-MsaaItemRect([IntPtr]$h, [int]$i) {
