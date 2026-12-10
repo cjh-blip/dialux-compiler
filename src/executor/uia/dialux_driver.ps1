@@ -180,7 +180,11 @@ $full = (Resolve-Path -LiteralPath $StfPath).Path
 
 if ($TargetPid -gt 0) {
     $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
-} else {
+    # Stale target pid (a launch that restarted DIALux leaves the old pid behind,
+    # e.g. no-window-process after the pipeline's launch): fall back to name lookup.
+    if ($proc -eq $null) { $TargetPid = 0 }
+}
+if ($TargetPid -eq 0) {
     $cands = @(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue)
     $proc = $cands | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
     if ($proc -eq $null -and $cands.Count -gt 0) {
