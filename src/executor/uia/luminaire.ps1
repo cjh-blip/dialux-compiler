@@ -764,9 +764,31 @@ if ($Mode -eq 'replace') {
     if ($src -eq $null) { Emit 'rep-source' 'fail' 'source-prototype-not-found'; exit 1 }
     try { $src.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch { Emit 'rep-source' 'fail' 'source-select-failed'; exit 1 }
     Start-Sleep -Milliseconds 1500
+    # Diagnostics: after importing the target IES it often becomes the
+    # catalog current item, which disables StartChangePrototypeAll.
+    # Emit current items / selected item / button state in rep-source failure.
+    $namesNow = @()
+    $selectedNow = @()
+    $lbDiag = ById 'CatalogListBox' 3000
+    if ($lbDiag -ne $null) {
+      $itemsDiag = $lbDiag.FindAll([System.Windows.Automation.TreeScope]::Descendants, $COND)
+      for ($i = 0; $i -lt $itemsDiag.Count; $i++) {
+        try {
+          $nmDiag = [string]$itemsDiag.Item($i).Current.Name
+          if ($nmDiag.Length -gt 0) { $namesNow += $nmDiag.Substring(0, [Math]::Min(80, $nmDiag.Length)) }
+          try {
+            $sel = $itemsDiag.Item($i).GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern)
+            if ($sel.Current.IsSelected) { $selectedNow += $nmDiag.Substring(0, [Math]::Min(80, $nmDiag.Length)) }
+          } catch { }
+        } catch { }
+      }
+    }
+    $srcName = ''
+    try { $srcName = [string]$src.Current.Name } catch { }
+    $diag = ('src=' + $SourcePrototype + '/matched=' + $srcName + '/selected=' + ($selectedNow -join '|') + '/items=' + ($namesNow -join '|'))
     $start = ById 'aid_StartChangePrototypeAll' 3000
-    if ($start -eq $null) { Emit 'rep-source' 'fail' 'change-all-missing'; exit 1 }
-    if (-not $start.Current.IsEnabled) { Emit 'rep-source' 'fail' 'change-all-disabled'; exit 1 }
+    if ($start -eq $null) { Emit 'rep-source' 'fail' ('change-all-missing;' + $diag); exit 1 }
+    if (-not $start.Current.IsEnabled) { Emit 'rep-source' 'fail' ('change-all-disabled;' + $diag); exit 1 }
     $start.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 1500
     Emit 'rep-source' 'ok' ("source=" + $SourcePrototype)
