@@ -218,6 +218,22 @@ function Close-Popups {
         $w = [System.Windows.Automation.AutomationElement]::FromHandle($h)
         $cb = ById 'ButtonClose'
         if ($cb -ne $null) { $cb.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); $closed = $true }
+        if (-not $closed) {
+          # 2026-12-11: WPF notices (e.g. "recalculate now?") carry no ButtonClose
+          # and ignore WM_CLOSE. Click a No/Cancel/Close button by name. The
+          # regex uses \u escapes so this file stays pure ASCII.
+          $bc = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Button)
+          $btns = $w.FindAll([System.Windows.Automation.TreeScope]::Descendants, $bc)
+          for ($i = 0; $i -lt $btns.Count; $i++) {
+            $bn = ''
+            try { $bn = [string]$btns.Item($i).Current.Name } catch { }
+            if ($bn -match '^\s*(\u5426|\u53D6\u6D88|\u5173\u95ED|No|Cancel|Close)\s*$') {
+              try { $btns.Item($i).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); $closed = $true; break } catch { }
+            }
+          }
+        }
       } catch { }
       if (-not $closed) { [void][LU.U]::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) }
     }
