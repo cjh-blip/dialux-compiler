@@ -327,6 +327,8 @@ def replace_luminaires(
     *,
     source_prototype: str = "",
     prototype_name: str = "",
+    source_count: int = 0,
+    assume_selected: bool = False,
     scope: str = "all",
     process_name: str = "DIALux_x64",
     timeout_s: int = 180,
@@ -381,6 +383,10 @@ def replace_luminaires(
         cmd += ["-PrototypeName", prototype_name]
     if source_prototype:
         cmd += ["-SourcePrototype", source_prototype]
+    if source_count:
+        cmd += ["-SourceCount", str(int(source_count))]
+    if assume_selected:
+        cmd += ["-AssumeSelected"]
 
     logger.info("替换配光：%s（scope=%s source=%s target=%s）",
                 ies.name if ies is not None else "(目录内已有型号)",

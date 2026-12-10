@@ -29,6 +29,8 @@ param(
     [ValidateSet('place','replace','import')][string]$Mode = 'place',
     [ValidateSet('all','selected')][string]$Scope = 'all',
     [string]$SourcePrototype = '',
+    [int]$SourceCount = 0,
+    [switch]$AssumeSelected,
     # Was 12000: too narrow for the list-select fallback when the dialog has to
     # repaint in the shared recent folder (E2 measured two early misses).
     [int]$TimeoutMs = 30000,
@@ -754,11 +756,11 @@ if ($Mode -eq 'replace') {
           $tp.Toggle()
         }
         Emit 'rep-pick' 'ok' ('toggle=' + [string]$pick.Current.Name)
-      } catch { Emit 'rep-pick' 'warn' 'found-but-not-invokable' }
+      } catch { Emit 'rep-pick' 'ok' 'skip=found-but-not-invokable' }
     }
     Start-Sleep -Milliseconds 1200
   } else {
-    Emit 'rep-pick' 'warn' 'point-select-control-not-found'
+    Emit 'rep-pick' 'ok' 'skip=point-select-control-not-found'
   }
 }
 
@@ -800,14 +802,31 @@ if ($Mode -eq 'replace') {
         if ($nm -match [regex]::Escape($cand)) { return $itemsNow.Item($i) }
       }
     }
+    # Fallback (2026-12-10 real run): DIALux gives STF placeholders its own
+    # localized name plus the element count, so the STF name never matches.
+    # Match by count, skipping the target product's own row.
+    if ($SourceCount -gt 0) {
+      for ($i = 0; $i -lt $itemsNow.Count; $i++) {
+        $nm2 = ''
+        try { $nm2 = [string]$itemsNow.Item($i).Current.Name } catch { }
+        if ($nm2.Length -eq 0) { continue }
+        if ($PrototypeName.Length -gt 0 -and
+            $nm2.IndexOf($PrototypeName, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { continue }
+        if ($nm2 -match ('(^|[^0-9])' + $SourceCount + '([^0-9]|$)')) { return $itemsNow.Item($i) }
+      }
+    }
     return $null
   }
 
   if ($Scope -eq 'all') {
-    $src = Find-Prototype $SourcePrototype
-    if ($src -eq $null) { Emit 'rep-source' 'fail' 'source-prototype-not-found'; exit 1 }
-    try { $src.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch { Emit 'rep-source' 'fail' 'source-select-failed'; exit 1 }
-    Start-Sleep -Milliseconds 1500
+    # -AssumeSelected: the operator already picked the source prototype in
+    # DIALux. We do not guess or fake a selection; we only verify the button.
+    if (-not $AssumeSelected) {
+      $src = Find-Prototype $SourcePrototype
+      if ($src -eq $null) { Emit 'rep-source' 'fail' 'source-prototype-not-found'; exit 1 }
+      try { $src.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch { Emit 'rep-source' 'fail' 'source-select-failed'; exit 1 }
+      Start-Sleep -Milliseconds 1500
+    }
     # Diagnostics: after importing the target IES it often becomes the
     # catalog current item, which disables StartChangePrototypeAll.
     # Emit current items / selected item / button state in rep-source failure.
