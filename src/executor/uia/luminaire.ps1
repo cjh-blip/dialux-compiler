@@ -878,9 +878,11 @@ if ($Mode -eq 'replace') {
     if (-not $AssumeSelected) {
       $src = Find-Prototype $SourcePrototype
       if ($src -eq $null) {
-        # 2026-12-11: after the first replace, DIALux can renumber the remaining
-        # placeholder so the ordinal lookup misses. If exactly ONE placeholder
-        # row is left in the catalog, that is the source type.
+        # 2026-12-11: placeholder rows are NAMED "please replace" (a direct
+        # ListItem Name, available immediately). Match by that NAME, not the
+        # lazy _textBlockName child (which can be empty right after the catalog
+        # re-renders) and not "any non-ASCII" (which also hits Chinese product
+        # names). \u8BF7\u66FF\u6362 = the three chars of "please replace".
         $lb2 = ById 'CatalogListBox' 2000
         $ph = @()
         if ($lb2 -ne $null) {
@@ -889,9 +891,9 @@ if ($Mode -eq 'replace') {
             [System.Windows.Automation.ControlType]::ListItem)
           $rr = $lb2.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lcc)
           for ($j = 0; $j -lt $rr.Count; $j++) {
-            $rj = ''
-            try { $rj = [string]$rr.Item($j).Current.AutomationId } catch { }
-            if ($rj -match '[^\x00-\x7F]') { $ph += $rr.Item($j) }
+            $nmj = ''
+            try { $nmj = [string]$rr.Item($j).Current.Name } catch { }
+            if ($nmj -match '\u8BF7\u66FF\u6362') { $ph += $rr.Item($j) }
           }
         }
         if ($ph.Count -eq 1) { $src = $ph[0] }
