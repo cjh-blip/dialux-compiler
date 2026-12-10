@@ -718,6 +718,48 @@ if ($probe -eq $null) {
 if ((ById 'aid_ArrangementFromSpace' 2000) -eq $null) { Emit 'lum-tool' 'fail' 'tool-not-active'; exit 1 }
 Emit 'lum-tool' 'ok'
 
+# 2026-12-10: user found On/Off point-select must be active before the
+# change-prototype buttons are enabled. Try known ids and visible names;
+# a missing control is a warning, never a silent success.
+if ($Mode -eq 'replace') {
+  $pick = $null
+  $pickIds = @('aid_StartPointSelection','aid_LuminairePointSelection',
+               'aid_ToggleLuminaireSelection','aid_SelectLuminaire')
+  foreach ($id in $pickIds) {
+    $pick = ById $id 300
+    if ($pick -ne $null) { break }
+  }
+  if ($pick -eq $null) {
+    $mainAll = $main.FindAll([System.Windows.Automation.TreeScope]::Descendants, $COND)
+    for ($i = 0; $i -lt $mainAll.Count; $i++) {
+      try {
+        $nmPick = [string]$mainAll.Item($i).Current.Name
+        if ($nmPick -match '(?i)(point.?select|select.?point|luminaire.?select|select.?luminaire|point.?placement|lamp.?position)') {
+          $pick = $mainAll.Item($i); break
+        }
+      } catch { }
+    }
+  }
+  if ($pick -ne $null) {
+    try {
+      $ip = $pick.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern)
+      $ip.Invoke()
+      Emit 'rep-pick' 'ok' ('name=' + [string]$pick.Current.Name)
+    } catch {
+      try {
+        $tp = $pick.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        if ($tp.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+          $tp.Toggle()
+        }
+        Emit 'rep-pick' 'ok' ('toggle=' + [string]$pick.Current.Name)
+      } catch { Emit 'rep-pick' 'warn' 'found-but-not-invokable' }
+    }
+    Start-Sleep -Milliseconds 1200
+  } else {
+    Emit 'rep-pick' 'warn' 'point-select-control-not-found'
+  }
+}
+
 # ---------------------------------------------------------------- 2b) replace prototype
 # 2026-11-25: DIALux's "replace" entry is a real UIA button, not a menu-only
 # feature. Probe on a copy of 208_rebuilt_trial.evo found:

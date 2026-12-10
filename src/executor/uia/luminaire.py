@@ -313,6 +313,7 @@ def import_luminaire(
 _REPLACE_STEPS = {
     "lum-import": "导入新灯具型号",
     "lum-tool": "切换灯具工具",
+    "rep-pick": "开启点灯位选择",
     "rep-source": "选定要替换的灯具类型",
     "rep-target": "选定新灯具",
     "rep-apply": "套用替换",
