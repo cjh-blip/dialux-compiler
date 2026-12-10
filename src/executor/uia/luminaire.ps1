@@ -802,17 +802,30 @@ if ($Mode -eq 'replace') {
         if ($nm -match [regex]::Escape($cand)) { return $itemsNow.Item($i) }
       }
     }
-    # Fallback (2026-12-10 real run): DIALux gives STF placeholders its own
-    # localized name plus the element count, so the STF name never matches.
-    # Match by count, skipping the target product's own row.
+    # Fallback (2026-12-10 real run): DIALux renames the two STF placeholders
+    # to a localized label whose AutomationId has a non-ASCII prefix
+    # (placeholder = "please replace"), while product rows start with an ASCII
+    # model name. Each placeholder ListItem carries its element count in an
+    # inner Text child (16 / 12). Match placeholder by that count.
     if ($SourceCount -gt 0) {
-      for ($i = 0; $i -lt $itemsNow.Count; $i++) {
-        $nm2 = ''
-        try { $nm2 = [string]$itemsNow.Item($i).Current.Name } catch { }
-        if ($nm2.Length -eq 0) { continue }
-        if ($PrototypeName.Length -gt 0 -and
-            $nm2.IndexOf($PrototypeName, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) { continue }
-        if ($nm2 -match ('(^|[^0-9])' + $SourceCount + '([^0-9]|$)')) { return $itemsNow.Item($i) }
+      $lc = New-Object System.Windows.Automation.PropertyCondition(
+          [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+          [System.Windows.Automation.ControlType]::ListItem)
+      $rows = $lbNow.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lc)
+      for ($i = 0; $i -lt $rows.Count; $i++) {
+        $row = $rows.Item($i)
+        $rid = ''
+        try { $rid = [string]$row.Current.AutomationId } catch { }
+        if ($rid -notmatch '[^\x00-\x7F]') { continue }
+        $tc = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::Text)
+        $texts = $row.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tc)
+        for ($t = 0; $t -lt $texts.Count; $t++) {
+          $tn = ''
+          try { $tn = [string]$texts.Item($t).Current.Name } catch { }
+          if ($tn -eq ([string]$SourceCount)) { return $row }
+        }
       }
     }
     return $null

@@ -7,6 +7,7 @@ param(
     [string]$OutFile = ''
 )
 $ErrorActionPreference = 'Stop'
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 
@@ -31,6 +32,21 @@ for ($ki = 0; $ki -lt $kids.Count; $ki++) {
     } catch { }
 }
 if ($main -eq $null) { Write-Output 'NO_MAIN'; exit 1 }
+
+# diagnosis: open the luminaire catalog so the placeholder prototypes render in
+# the tree. Toggle is idempotent-ish for this button (opens/closes the panel).
+try {
+    $cc = New-Object System.Windows.Automation.PropertyCondition(
+        [System.Windows.Automation.AutomationElement]::AutomationIdProperty, 'LuminaireCatalogButton')
+    $cb = $main.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $cc)
+    if ($cb -ne $null) {
+        try {
+            $tp = $cb.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+            if ($tp.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) { $tp.Toggle() }
+        } catch { }
+        Start-Sleep -Milliseconds 1500
+    }
+} catch { }
 
 $COND = [System.Windows.Automation.Condition]::TrueCondition
 $all = $main.FindAll([System.Windows.Automation.TreeScope]::Descendants, $COND)
