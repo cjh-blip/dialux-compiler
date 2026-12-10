@@ -780,13 +780,32 @@ if ($Mode -eq 'replace') {
 
   $cat = ById 'LuminaireCatalogButton' 3000
   if ($cat -eq $null) { Emit 'rep-source' 'fail' 'catalog-btn-missing'; exit 1 }
-  try {
-    $tg = $cat.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
-    if ($tg.Current.ToggleState -ne 'On') { $tg.Toggle() }
-  } catch { }
-  Start-Sleep -Milliseconds 2000
-  $lb = ById 'CatalogListBox' 4000
-  if ($lb -eq $null) { Emit 'rep-source' 'fail' 'catalog-listbox-missing'; exit 1 }
+  # Outcome-driven open (2026-12-11 real run): after the IES import wizard the
+  # catalog popup can be shut while ToggleState still reads On, so the old
+  # "toggle only when Off" left it closed and the next step died with
+  # catalog-listbox-missing. Watch the LISTBOX itself and toggle until it shows.
+  $lb = ById 'CatalogListBox' 1200
+  for ($try = 0; $try -lt 3 -and $lb -eq $null; $try++) {
+    try {
+      $tg = $cat.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+      $tg.Toggle()
+    } catch { }
+    Start-Sleep -Milliseconds 1800
+    $lb = ById 'CatalogListBox' 4000
+  }
+  if ($lb -eq $null) {
+    $treeN = 0
+    try { $treeN = $main.FindAll([System.Windows.Automation.TreeScope]::Descendants, $COND).Count } catch { }
+    $wins = @()
+    foreach ($h in [LU.U]::Tops()) {
+      if (-not [LU.U]::IsWindowVisible($h)) { continue }
+      $dpid = 0; [void][LU.U]::GetWindowThreadProcessId($h, [ref]$dpid)
+      if ($dpid -ne $proc.Id -or $h -eq $hFrame) { continue }
+      $wins += ([LU.U]::Cls($h) + '|' + [LU.U]::Txt($h))
+    }
+    Emit 'rep-source' 'fail' ('catalog-listbox-missing tree=' + $treeN + ' windows=' + ($wins -join ';'))
+    exit 1
+  }
   $items = $lb.FindAll([System.Windows.Automation.TreeScope]::Descendants, $COND)
 
   function Find-Prototype([string]$needle) {
@@ -927,9 +946,13 @@ if ($Mode -eq 'replace') {
 # ---------------------------------------------------------------- 3) select prototype
 $btn = ById 'LuminaireCatalogButton' 3000
 if ($btn -eq $null) { Emit 'lum-select' 'fail' 'catalog-btn-missing'; exit 1 }
-try { $tg = $btn.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern); if ($tg.Current.ToggleState -ne 'On') { $tg.Toggle() } } catch { }
-Start-Sleep -Milliseconds 2000
-$lb = ById 'CatalogListBox' 3000
+# Same outcome-driven open as rep-source (see the 2026-12-11 note there).
+$lb = ById 'CatalogListBox' 1200
+for ($try = 0; $try -lt 3 -and $lb -eq $null; $try++) {
+  try { $btn.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Toggle() } catch { }
+  Start-Sleep -Milliseconds 1800
+  $lb = ById 'CatalogListBox' 4000
+}
 if ($lb -eq $null) { Emit 'lum-select' 'fail' 'catalog-listbox-missing'; exit 1 }
 # find the matching ListItem
 $selId = ''
