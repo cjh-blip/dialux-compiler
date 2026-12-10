@@ -503,6 +503,15 @@ if (Select-DialogRow $hDlg $target) {
   Emit 'lum-pick' 'ok' ('row=' + $target)
 }
 
+if (-not $invoked -and $hDlg -ne [IntPtr]::Zero -and [LU.U]::IsWindowVisible($hDlg)) {
+  if (Invoke-PathRoute $hDlg $full) {
+    $invoked = $true
+    $route = 'path'
+  }
+}
+
+# 2026-12-10: folder-copy fallback only after path route failed. The probe
+# can land in a stale directory and report unrelated rows.
 if (-not $invoked) {
   $folder = Get-DialogFolder $hDlg
   if ($folder.Length -gt 0) {
@@ -541,13 +550,6 @@ if (-not $invoked) {
     }
   } else {
     Emit 'lum-folder' 'fail' 'folder-unreadable'
-  }
-}
-
-if (-not $invoked -and $hDlg -ne [IntPtr]::Zero -and [LU.U]::IsWindowVisible($hDlg)) {
-  if (Invoke-PathRoute $hDlg $full) {
-    $invoked = $true
-    $route = 'path'
   }
 }
 
