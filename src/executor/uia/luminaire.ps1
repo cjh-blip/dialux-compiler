@@ -873,7 +873,51 @@ if ($Mode -eq 'replace') {
     # DIALux. We do not guess or fake a selection; we only verify the button.
     if (-not $AssumeSelected) {
       $src = Find-Prototype $SourcePrototype
-      if ($src -eq $null) { Emit 'rep-source' 'fail' 'source-prototype-not-found'; exit 1 }
+      if ($src -eq $null) {
+        # 2026-12-11: after the first replace, DIALux can renumber the remaining
+        # placeholder so the ordinal lookup misses. If exactly ONE placeholder
+        # row is left in the catalog, that is the source type.
+        $lb2 = ById 'CatalogListBox' 2000
+        $ph = @()
+        if ($lb2 -ne $null) {
+          $lcc = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)
+          $rr = $lb2.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lcc)
+          for ($j = 0; $j -lt $rr.Count; $j++) {
+            $rj = ''
+            try { $rj = [string]$rr.Item($j).Current.AutomationId } catch { }
+            if ($rj -match '[^\x00-\x7F]') { $ph += $rr.Item($j) }
+          }
+        }
+        if ($ph.Count -eq 1) { $src = $ph[0] }
+      }
+      if ($src -eq $null) {
+        # Diagnostic dump: every ListItem row + its _textBlockName text, so the
+        # next failure report tells us exactly what the catalog looked like.
+        $diag = @()
+        $lb3 = ById 'CatalogListBox' 2000
+        if ($lb3 -ne $null) {
+          $lcd = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+            [System.Windows.Automation.ControlType]::ListItem)
+          $rd = $lb3.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lcd)
+          for ($k = 0; $k -lt $rd.Count; $k++) {
+            $ridk = ''; $tbk = ''
+            try { $ridk = [string]$rd.Item($k).Current.AutomationId } catch { }
+            try {
+              $nbk = $rd.Item($k).FindFirst([System.Windows.Automation.TreeScope]::Descendants,
+                  (New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::AutomationIdProperty,
+                    '_textBlockName')))
+              $tbk = [string]$nbk.Current.Name
+            } catch { }
+            $diag += ('id=' + $ridk + '|tb=' + $tbk)
+          }
+        }
+        Emit 'rep-source' 'fail' ('source-prototype-not-found needle=' + $SourcePrototype + ' ord=' + $SourceOrdinal + ' items=' + ($diag -join ';'))
+        exit 1
+      }
       try { $src.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch { Emit 'rep-source' 'fail' 'source-select-failed'; exit 1 }
       Start-Sleep -Milliseconds 1500
     }
