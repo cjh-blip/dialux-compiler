@@ -104,6 +104,31 @@ def test_replace_requires_source_prototype_for_all_scope() -> None:
         replace_luminaires("missing.ies", source_prototype="OLD", scope="everything")
 
 
+def test_replace_channel_forwards_ordinal_count_flags(monkeypatch) -> None:
+    """real_action 必须把 source_ordinal/source_count/assume_selected 原样传给
+    replace_luminaires（2026-12-11：壳与驱动都支持了，唯独这一层把参数丢了，
+    占位符按序号匹配永远不触发 → source-prototype-not-found）。"""
+    import src.executor.uia.luminaire as lum
+    from src.executor.uia.driver import StepEvent
+
+    captured: dict = {}
+
+    def fake_replace(*args, **kwargs):
+        captured.update(kwargs)
+        return [StepEvent("rep-done", "完成", True, "", 100.0)]
+
+    monkeypatch.setattr(lum, "replace_luminaires", fake_replace)
+    ra = _load()
+    ok, data, err = ra._ch_replace_luminaires(
+        {"ies": None, "prototype_name": "TARGET", "source_prototype": "GS_SRC_X",
+         "source_count": 16, "source_ordinal": 1, "assume_selected": True,
+         "scope": "all"}, lambda ev: None, lambda: False)
+    assert captured["source_count"] == 16
+    assert captured["source_ordinal"] == 1
+    assert captured["assume_selected"] is True
+    assert ok is True and err == ""
+
+
 def test_all_channels_accept_on_step() -> None:
     """通道 on_step 钉子（driver 原生就有）：签名缺了就红。"""
     from src.executor.uia.driver import run_import
