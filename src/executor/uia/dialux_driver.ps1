@@ -539,8 +539,17 @@ if (-not $titled) {
         if ($treeNow -ne $treeBefore) { $titled = $true; $settledVia = 'tree'; break }
     }
     if (-not $titled) {
-        Fail 'import-settled' ("title-unchanged-and-tree-unchanged pre-title='{0}' pre-tree={1} post-tree={2}" -f
-            ($titleBefore -replace '\s+', ' '), $treeBefore, $treeNow)
+        # Warm start (D1, 2026-12-11): an empty project is already open, so the
+        # title already names a .evo and the STF import adds luminaires to the
+        # 3D scene WITHOUT moving the main-window UIA descendant count. Neither
+        # signal can fire; the caller re-checks the saved .evo element count
+        # after this step. Hard-fail only the cold-start case (start page ->
+        # project load MUST move title or tree).
+        if ($treeBefore -lt 200 -and $titleBefore -notmatch '\.evo') {
+            Fail 'import-settled' ("title-unchanged-and-tree-unchanged pre-title='{0}' pre-tree={1} post-tree={2}" -f
+                ($titleBefore -replace '\s+', ' '), $treeBefore, $treeNow)
+        }
+        $settledVia = 'warm'
     }
 }
 Emit 'import-settled' 'ok' ("via=" + $settledVia)
