@@ -328,6 +328,7 @@ def replace_luminaires(
     source_prototype: str = "",
     prototype_name: str = "",
     source_count: int = 0,
+    source_ordinal: int = 0,
     assume_selected: bool = False,
     scope: str = "all",
     process_name: str = "DIALux_x64",
@@ -385,6 +386,8 @@ def replace_luminaires(
         cmd += ["-SourcePrototype", source_prototype]
     if source_count:
         cmd += ["-SourceCount", str(int(source_count))]
+    if source_ordinal:
+        cmd += ["-SourceOrdinal", str(int(source_ordinal))]
     if assume_selected:
         cmd += ["-AssumeSelected"]
 

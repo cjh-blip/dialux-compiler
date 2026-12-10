@@ -30,6 +30,7 @@ param(
     [ValidateSet('all','selected')][string]$Scope = 'all',
     [string]$SourcePrototype = '',
     [int]$SourceCount = 0,
+    [int]$SourceOrdinal = 0,
     [switch]$AssumeSelected,
     # Was 12000: too narrow for the list-select fallback when the dialog has to
     # repaint in the shared recent folder (E2 measured two early misses).
@@ -802,12 +803,14 @@ if ($Mode -eq 'replace') {
         if ($nm -match [regex]::Escape($cand)) { return $itemsNow.Item($i) }
       }
     }
-    # Fallback (2026-12-10 real run): DIALux renames the two STF placeholders
-    # to a localized label whose AutomationId has a non-ASCII prefix
-    # (placeholder = "please replace"), while product rows start with an ASCII
-    # model name. Each placeholder ListItem carries its element count in an
-    # inner Text child (16 / 12). Match placeholder by that count.
-    if ($SourceCount -gt 0) {
+    # Fallback (2026-12-11 real run): DIALux renames STF placeholders to a
+    # localized label whose AutomationId carries a non-ASCII prefix
+    # ("please replace"), while product rows have an ASCII AutomationId. The
+    # placeholder ListItem exposes its ordinal in an inner '_textBlockName'
+    # child text (e.g. "placeholder 1 - please replace"). Match by ordinal:
+    # 1 = first STF model, 2 = second, and so on. The per-element count text
+    # is not reliable (it disappears depending on the catalog view).
+    if ($SourceOrdinal -gt 0) {
       $lc = New-Object System.Windows.Automation.PropertyCondition(
           [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
           [System.Windows.Automation.ControlType]::ListItem)
@@ -817,15 +820,14 @@ if ($Mode -eq 'replace') {
         $rid = ''
         try { $rid = [string]$row.Current.AutomationId } catch { }
         if ($rid -notmatch '[^\x00-\x7F]') { continue }
-        $tc = New-Object System.Windows.Automation.PropertyCondition(
-            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-            [System.Windows.Automation.ControlType]::Text)
-        $texts = $row.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tc)
-        for ($t = 0; $t -lt $texts.Count; $t++) {
-          $tn = ''
-          try { $tn = [string]$texts.Item($t).Current.Name } catch { }
-          if ($tn -eq ([string]$SourceCount)) { return $row }
-        }
+        $nbc = New-Object System.Windows.Automation.PropertyCondition(
+            [System.Windows.Automation.AutomationElement]::AutomationIdProperty,
+            '_textBlockName')
+        $nb = $row.FindFirst([System.Windows.Automation.TreeScope]::Descendants, $nbc)
+        $nbt = ''
+        try { $nbt = [string]$nb.Current.Name } catch { }
+        $m = [regex]::Match($nbt, '(\d+)')
+        if ($m.Success -and [int]$m.Groups[1].Value -eq $SourceOrdinal) { return $row }
       }
     }
     return $null
