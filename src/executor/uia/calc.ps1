@@ -34,7 +34,11 @@ function Fail([string]$name, [string]$detail) {
 
 if ($TargetPid -gt 0) {
     $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
-} else {
+    # Stale target pid (a launch that restarted DIALux leaves the old pid behind):
+    # fall back to name lookup instead of failing with no-dialux-process.
+    if ($proc -eq $null) { $TargetPid = 0 }
+}
+if ($TargetPid -eq 0) {
     $proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
             Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
     if ($proc -eq $null) {

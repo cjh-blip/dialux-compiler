@@ -1058,7 +1058,10 @@ function Read-W32PrinterList([IntPtr]$h, [string[]]$kids, [string]$pinId) {
 # ------------------------------------------------------------------ context
 if ($TargetPid -gt 0) {
     $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
-} else {
+    # Stale target pid: fall back to name lookup.
+    if ($proc -eq $null) { $TargetPid = 0 }
+}
+if ($TargetPid -eq 0) {
     $proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
             Where-Object { $_.MainWindowHandle -ne 0 } |
             Sort-Object StartTime -Descending | Select-Object -First 1
