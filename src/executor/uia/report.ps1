@@ -2191,10 +2191,13 @@ while ($closeSw.ElapsedMilliseconds -lt 10000 -and [RP.U]::IsWindowVisible($hSav
                     $yesW = -join ([char[]]@(0x662F, 0x28, 0x59, 0x29))   # Yes(Y)
                     try {
                         $cf = [System.Windows.Automation.AutomationElement]::FromHandle($hFg2)
-                        $bc2 = New-Object System.Windows.Automation.PropertyCondition(
-                            [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-                            [System.Windows.Automation.ControlType]::Button)
-                        $cbtns = $cf.FindAll([System.Windows.Automation.TreeScope]::Descendants, $bc2)
+                        # 2026-12-11 defect: DIALux 14.1 modern save dialog renders
+                        # Yes/No as ControlType.Pane (not Button), so the old Button
+                        # filter found nothing and the "file already exists" confirm
+                        # stuck the export. Walk ALL descendants and click by name,
+                        # falling back to a Win32 BM_CLICK on the element's HWND.
+                        $cbtns = $cf.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+                                             [System.Windows.Automation.Condition]::TrueCondition)
                         for ($bi = 0; $bi -lt $cbtns.Count; $bi++) {
                             $bnm = ''
                             try { $bnm = [string]$cbtns.Item($bi).Current.Name } catch { }
@@ -2202,7 +2205,15 @@ while ($closeSw.ElapsedMilliseconds -lt 10000 -and [RP.U]::IsWindowVisible($hSav
                                 try {
                                     $cbtns.Item($bi).GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
                                     $replaceHandled = 1
-                                } catch { }
+                                } catch {
+                                    try {
+                                        $bh = [IntPtr]$cbtns.Item($bi).Current.NativeWindowHandle
+                                        if ($bh -ne [IntPtr]::Zero) {
+                                            [void][RP.U]::SendMessage($bh, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+                                            $replaceHandled = 1
+                                        }
+                                    } catch { }
+                                }
                                 break
                             }
                         }
