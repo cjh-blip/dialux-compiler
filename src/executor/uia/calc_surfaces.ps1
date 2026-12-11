@@ -99,10 +99,13 @@ if ([string]::IsNullOrWhiteSpace($PlaceButton)) { Fail 'plan' 'place-button-empt
 # ---- find the process and the real frame ------------------------------------
 if ($TargetPid -gt 0) {
     $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
-} else {
-    $proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
-            Where-Object { $_.MainWindowHandle -ne 0 } |
-            Sort-Object StartTime -Descending | Select-Object -First 1
+    # Stale target pid: fall back to name lookup.
+    if ($proc -eq $null) { $TargetPid = 0 }
+}
+if ($TargetPid -eq 0) {
+    $cands = @(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue | Sort-Object StartTime -Descending)
+    $proc = $cands | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if ($proc -eq $null -and $cands.Count -gt 0) { $proc = $cands | Select-Object -First 1 }
 }
 if ($proc -eq $null) { Fail 'init' 'no-window-process' }
 
