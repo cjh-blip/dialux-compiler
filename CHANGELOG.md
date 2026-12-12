@@ -1,0 +1,31 @@
+# 变更记录
+
+> 版本号以 `CHANGELOG.md` 顶部为准；只有合入 `main` 时才对外发版。
+> 口径：PATCH 只修 bug，MINOR 加能力（旧产物照读），MAJOR 断兼容。
+
+## 未发布（`fix/save-prompt-hardening` 分支演进）
+
+### 新增与真机打通
+
+- **D1 批量换型在 DIALux evo 14.1 真机跑通**：STF 导入 28 盏占位灯 + `replace_luminaires` 按型号批量替换实测通过（`LuminaireElement = 28`、`LuminairePrototype = 2`，坐标 28/28 匹配）。
+- **只读排障工具**：新增 `dump_dialux_tree.ps1`，用于定位真机 UIA 控件树与目录列表项。
+
+### 修复
+
+- **占位符源匹配与换型链路**：修正 `real_action` 透传 `source_ordinal` / `source_count` / `assume_selected` 参数；兼容 DIALux 14.1 中文占位名「请替换」按占位符序号匹配；单占位符兜底；导入向导后按 `CatalogListBox` 实际打开结果重试；开启点灯位选择探测失败不阻断。
+- **14.1 弹窗与死 PID 兜底**：`export_report` 覆盖确认框兼容 `Pane` 后代点击与 `BM_CLICK` 兜底；`Close-Popups` 处理 WPF 提示框；`target_pid` 失效或 WMI `MainWindowHandle=0` 时按进程名重找窗口（覆盖 `calc` / `report` / `calc_surfaces`）。
+- **文档与门禁**：`KANBAN.md` 与 `README.md` 更新至 2026-12-12 实测基线（`560 passed / 3 skipped`，ruff 0 errors）。
+
+## v0.6.6 — 2026-12-09
+
+光枢驱动层里程碑：真机四步端到端首次全绿（`Ē = 516 lx`）。
+
+### 修复
+
+- **四个核心驱动缺陷**：取面积最大顶层窗（避开 76×35 隐形辅助窗）、打印列表改 `accSelect` 选中、保存点击改 `SendMessageTimeout(ABORTIFHUNG)` 并兜底替换确认框、删掉报表模式栏写死 `Top>130` 过滤。
+- **诚实性守卫**：落灯缺 `prototype` 时不再静默选中目录第一项（曾导致 20 lm 占位灯算出 1.87 lx），改为显式失败并列出目录清单。
+- **工程防呆与配图**：新增 `NO_WINDOW` 静态检查闸，防止 GUI 宿主下子进程闪黑框；`README.md` 配图替换为数据流图与假成功对照图（生成脚本入库）。
+
+## v0.4.0 — 2026-10-27
+
+与平台仓 `optiflow v0.4.0` 同一发布点的源仓快照（`340 passed / 3 skipped`，ruff 0 errors）。
