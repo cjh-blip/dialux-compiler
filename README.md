@@ -53,12 +53,12 @@ python scripts/demo_run.py --dwg tests/fixtures/sample_room.dxf --dwg-lighting t
 
 ## 实测状态
 
-- **2026-12-09（光枢 v0.6.6）**：真机四步全绿——建房间 → 导入型号（`catalog got=LEDPanelRc…`）→ 落灯 12/12 → 计算并导出报告 PDF（`Ē=516 lx`、`U₀=0.52`）。本轮修掉四个驱动侧真 bug：主窗口改取最大顶层窗、打印机选择改 `accSelect(TAKEFOCUS|TAKESELECTION)`、保存点击改 `SendMessageTimeout+ABORTIFHUNG` 并处理替换确认框、报表模式页签删掉写死的 `Top>130` 位置阈值；另堵掉「缺型号静默选目录第一项」的假成功（曾落 20 lm 占位灯 → 1.87 lx）。
+- **2026-12-11（光枢 D1 在 DIALux evo 14.1）**：STF 导入 28 盏占位灯 + `replace_luminaires` 按型号批量替换真机跑通（`28 Element / 2 Prototype`，坐标 28/28 匹配），并修复了死 PID / WMI `MainWindowHandle=0` 兜底、向导后目录打开脱节、14.1 覆盖确认框 `Pane` 点击等问题。
 
 ![同一个「全绿」回执，两种真相](docs/honesty.png)
 
-- 559 个测试：**559 passed / 3 skipped**（2026-12-09 复核；跳过项为缺 build/ 运行产物，gitignore 的东西不进仓）
-- DIALux evo 14.0 真机跑通：菜单导航 → 文件对话框 → 导入 → 保存
+- 门禁实测数字与跳过项口径见 `KANBAN.md`「门禁实测」（本文件不复述易过期计数）
+- DIALux evo 14.0/14.1 真机跑通：菜单导航 → 文件对话框 → 导入 → 批量换型 → 保存
 - 房间几何通过 STF 落地，顶点回环 11/11
 - **STF 默认写 GBK/CP936**（2026-10-08 真机结论）：DIALux 按 CP936 读文本，写 UTF-8 会让中文房名变乱码；
   `write_stf()` 默认已改，CLI 加 `--encoding` 可覆盖

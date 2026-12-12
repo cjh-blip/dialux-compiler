@@ -15,7 +15,7 @@
 
 | 门禁 | 命令 | 结果 |
 |---|---|---|
-| 测试 | `python -m pytest tests/ -q` | **2026-11-30 Windows 实测：432 passed / 3 skipped（总 435），退出码 0**；同一轮 ruff 0 errors。此前干净 clone：278 passed / 3 skipped（总 281） |
+| 测试 | `python -m pytest tests/ -q` | **2026-12-12 Windows 实测：560 passed / 3 skipped（总 563），退出码 0**；ruff 0 errors。历史节点：432 passed / 3 skipped（2026-11-30）；278 passed / 3 skipped（干净 clone） |
 | lint | `python -m ruff check .` | **0 errors（All checks passed）**，退出码 0，ruff **0.15.1** |
 
 - **2026-11-30 变更**：新增 `launch_dialux` / `calculate` 两条通道（`real_action.py`），
@@ -84,17 +84,12 @@
    `place_luminaire` 动作，`key_mouse.py:109-116` 有对应分支，但因控件定位恒返 None 而永远失败。
    → **真动作现在走「computer use 通道」**（UIA `AutomationId` + `InvokePattern`，已在 evo 真机
    跑通全链路）。`_locate_control` 的正确实现方向已由此确定：走 UIA 语义，不走 OCR/图像锚点。
-2. **STF 灯具段已开，家具段仍关**：`src/exporter/stf.py` 现在写
-   `NrStruct=0 / NrLums={实际盏数} / NrFurns=0`，`NrLums` 按 `space["luminaires"]` 实取
-   （2026-09-04 改）。**2026-09-05 + 2026-09-06 双重真机判定：DIALux evo 14.0 忽略该段，
-   0 个灯具落地**——旧格式（`Lum{i}=x y z symbol`）与修正后的正确格式（对照 Revit
-   STF-Exporter 的 `LumN=name`+`LumN.Pos=X Y Z`+`LumN.Rot=0 0 0`，2026-09-06 已改）
-   都试过，导入执行了但 `LuminaireElement=0`。官方文档：STF 支持灯具位置但 evo 的
-   STF export 标注 "in preparation" → **evo STF 导入很可能只实现房间几何**。
-   → **STF 的实际职责只有房间几何**；`NrStruct` / `NrFurns` 恒 0 不变；
-   `_luminaire_lines` 保留正确格式（供老 DIALux / 未来 evo 版本）。
-   本仓不写 `.dlx`/`.evo`；`.evo` 由 DIALux 自己另存（2026-09-05 实测产出
-   `build/mvp2_fixed.evo` 69112 B 与 `build/mvp3_lums.evo` 69378 B）。
+2. **STF 灯具段在 evo 14.1 已实测落地为占位灯（家具段仍关）**：`src/exporter/stf.py` 写
+   `NrStruct=0 / NrLums={实际盏数} / NrFurns=0`，`NrLums` 按 `space["luminaires"]` 实取。
+   2026-09-05/06 在 evo 14.0 曾测得忽略灯具段；**2026-12-11 在 evo 14.1 真机实测（光枢 D1）**：
+   STF `LumN=` 会以「占位符 N（请替换）」原型落地 `28/28` 盏且坐标逐位一致（`28/28` 命中），
+   随后经 `replace_luminaires`（按 `SourceOrdinal` /「请替换」匹配）批量换为 2 个真型号原型（`LuminaireElement=28 / LuminairePrototype=2`）。
+   `NrStruct` / `NrFurns` 仍恒 0；本仓不直接写 `.evo`（由 DIALux 另存）。
 3. **`--dwg` 单参不再崩**（2026-09-04 修）：`src/main.py:82-85` 的 else 分支改为
    `lum_dwg_path = dwg_path`（复用上游已转换的 DXF），与 `--dwg-lighting` help 文本
    「缺省从同一张图抽灯具」一致。修前是直接 `ezdxf.readfile` 读 `.dwg` 抛
