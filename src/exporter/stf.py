@@ -345,6 +345,95 @@ def _header_lines(project_name: str, date: str, room_keys: Sequence[str]) -> Lis
     return lines
 
 
+def _point_in_zone(x: float, y: float, polygon: Sequence[Sequence[float]], tol: float = 1e-6) -> bool:
+    """射线法判断点是否在吊顶分区多边形内（含边界容差）。"""
+    n = len(polygon)
+    if n < 3:
+        return False
+    pts = [(float(p[0]), float(p[1])) for p in polygon]
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    if x < min(xs) - tol or x > max(xs) + tol or y < min(ys) - tol or y > max(ys) + tol:
+        return False
+    for i in range(n):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % n]
+        dx = x2 - x1
+        dy = y2 - y1
+        seg_sq = dx * dx + dy * dy
+        if seg_sq <= tol * tol:
+            if math.hypot(x - x1, y - y1) <= tol:
+                return True
+            continue
+        t = max(0.0, min(1.0, ((x - x1) * dx + (y - y1) * dy) / seg_sq))
+        if math.hypot(x - (x1 + t * dx), y - (y1 + t * dy)) <= tol:
+            return True
+    inside = False
+    for i in range(n):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % n]
+        if (y1 > y) != (y2 > y):
+            if x < x1 + (y - y1) * (x2 - x1) / (y2 - y1):
+                inside = not inside
+    return inside
+
+
+def _resolve_lum_zone_z(lum: Dict[str, Any], space: Dict[str, Any], room_h: float) -> float:
+    """按 z_override → ceiling_zones 最小面积命中 → lum.z → room_h 解析单灯 Z。"""
+    raw_z = lum.get("z")
+    explicit_z: Optional[float] = None
+    if not isinstance(raw_z, bool) and raw_z is not None:
+        try:
+            zv = float(raw_z)
+            if math.isfinite(zv) and zv > 0:
+                explicit_z = zv
+        except (TypeError, ValueError):
+            explicit_z = None
+    if lum.get("z_override") and explicit_z is not None:
+        return explicit_z
+    zones = space.get("ceiling_zones") or []
+    lx, ly = lum.get("x"), lum.get("y")
+    if zones and lx is not None and ly is not None:
+        fx, fy = float(lx), float(ly)
+        matches: List[Tuple[float, float]] = []
+        for z in zones:
+            if not isinstance(z, dict):
+                continue
+            poly = z.get("polygon") or []
+            zh_raw = z.get("height_m")
+            if len(poly) < 3 or isinstance(zh_raw, bool) or zh_raw is None:
+                continue
+            try:
+                zh = float(zh_raw)
+            except (TypeError, ValueError):
+                continue
+            if not math.isfinite(zh) or zh <= 0:
+                continue
+            if _point_in_zone(fx, fy, poly):
+                area = abs(_ring_signed_area([(float(p[0]), float(p[1])) for p in poly]))
+                matches.append((area, zh))
+        if matches:
+            matches.sort(key=lambda m: m[0])
+            return matches[0][1]
+    if explicit_z is not None:
+        return explicit_z
+    return float(lum.get("z", room_h) if lum.get("z") is not None else room_h)
+
+
+def _room_reflectances(space: Dict[str, Any]) -> Dict[str, float]:
+    """读取显式提供的房间表面反射比（未提供时返回空，保持旧输出零改动）。"""
+    out: Dict[str, float] = {}
+    sr = space.get("surface_reflectances")
+    if isinstance(sr, dict):
+        for k in ("ceiling", "wall", "floor"):
+            if k in sr and sr[k] is not None and not isinstance(sr[k], bool):
+                out[k] = float(sr[k])
+    for old_k, new_k in (("ceil_reflect", "ceiling"), ("wall_reflect", "wall"), ("floor_reflect", "floor")):
+        if new_k not in out and old_k in space and space[old_k] is not None and not isinstance(space[old_k], bool):
+            out[new_k] = float(space[old_k])
+    return out
+
+
 def _luminaire_lines(luminaires: Sequence[Dict[str, Any]]) -> List[str]:
     """生成 STF 灯具行（格式已按 Revit STF-Exporter 修正；evo 14.0 仍忽略灯具段）。
 
@@ -373,10 +462,16 @@ def _luminaire_lines(luminaires: Sequence[Dict[str, Any]]) -> List[str]:
         x = _fmt(float(lum.get("x", 0.0)))
         y = _fmt(float(lum.get("y", 0.0)))
         z = _fmt(float(lum.get("z", 0.0)))
+        rot = lum.get("rotation") or (0.0, 0.0, 0.0)
+        if isinstance(rot, (int, float)):
+            rot = (0.0, 0.0, float(rot))
+        rot = tuple(float(v) for v in rot)
+        if len(rot) != 3:
+            raise ValueError(f"Lum{i}.rotation 必须是 3 个数：{rot}")
         name = _clean(str(lum.get("symbol") or f"Lum{i}"))
         lines.append(f"Lum{i}={name}")
         lines.append(f"Lum{i}.Pos={x} {y} {z}")
-        lines.append(f"Lum{i}.Rot=0 0 0")
+        lines.append(f"Lum{i}.Rot={_fmt(rot[0])} {_fmt(rot[1])} {_fmt(rot[2])}")
     return lines
 
 
@@ -388,8 +483,12 @@ def _room_lines(key: str, space: Dict[str, Any], ring: Ring, height: float) -> L
         f"Name={_clean(space.get('name') or space.get('id') or key)}",
         f"Description={_clean(space.get('id'))}",
         f"Height={_fmt(height)}",
-        f"NrPoints={len(ring)}",
     ]
+    refl = _room_reflectances(space)
+    for r_key, stf_key in (("ceiling", "R_Ceiling"), ("wall", "R_Wall"), ("floor", "R_Floor")):
+        if r_key in refl:
+            lines.append(f"{stf_key}={_fmt(refl[r_key])}")
+    lines.append(f"NrPoints={len(ring)}")
     # 房间地板固定在 Z=0（MVP2 单层；多层抬高留后续）
     lines += [f"Point{i}={_fmt(x)} {_fmt(y)} 0" for i, (x, y) in enumerate(ring, start=1)]
     # MVP3：灯具行在前、计数在后（对照 STF-Exporter Command.cs：先 Lum 行，
@@ -397,7 +496,15 @@ def _room_lines(key: str, space: Dict[str, Any], ring: Ring, height: float) -> L
     luminaires = space.get("luminaires", []) or []
     nr_lums = len(luminaires)
     if nr_lums:
-        lines += _luminaire_lines(luminaires)
+        if space.get("ceiling_zones"):
+            resolved_lums = []
+            for lum in luminaires:
+                lc = dict(lum)
+                lc["z"] = _resolve_lum_zone_z(lum, space, height)
+                resolved_lums.append(lc)
+            lines += _luminaire_lines(resolved_lums)
+        else:
+            lines += _luminaire_lines(luminaires)
     lines += ["NrStruct=0", f"NrLums={nr_lums}", "NrFurns=0"]
     return lines
 
