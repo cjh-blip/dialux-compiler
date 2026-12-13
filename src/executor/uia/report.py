@@ -38,9 +38,13 @@ from src.core.env import NO_WINDOW, powershell_exe, resource_path
 logger = logging.getLogger(__name__)
 
 REPORT_PS1 = resource_path("src/executor/uia/report.ps1")
+REPORT_SAVEAS_PS1 = resource_path("src/executor/uia/report_saveas.ps1")
 
 _REPORT_STEPS = {
     "report-mode": "切到报表模式",
+    "report-render": "渲染完整报表",
+    "report-saveas-menu": "打开另存为 PDF",
+    "report-pdf-options": "确认 PDF 导出选项",
     "report-open": "打开报表预览",
     "report-print": "触发打印",
     "report-printer": "确认 PDF 打印机",
@@ -207,7 +211,7 @@ ARTIFACT_SETTLE_ROUNDS = 10          # 上限 ~3s；大小连续两轮不变就�
 # pages），所以 0 页只可能是**文件还没收尾**，不是文档属性。旧文案因此改名：0 页先当
 # "还没写完"，有界重试同一个文件，预算用尽才判「一直没写完」。
 ARTIFACT_EMPTY_RETRY_S = 0.5
-ARTIFACT_EMPTY_RETRY_BUDGET_S = 15.0
+ARTIFACT_EMPTY_RETRY_BUDGET_S = 60.0
 
 ARTIFACT_STEP_NAME = "report-artifact"
 ARTIFACT_STEP_TITLE = "报表产物校验"
@@ -291,80 +295,18 @@ def check_report_artifact(
     return True, f"PDF {pages} 页 / {chars} 字符（{size} B）"
 
 
-def export_report(
-    pdf_path: str | Path,
+def _run_report_ps1(
+    cmd: list[str],
+    out: Path,
+    crumb: Path,
+    stderr_path: Path,
     *,
-    process_name: str = "DIALux_x64",
-    timeout_s: int = 180,
-    wait_timeout_s: int = 60,
-    target_pid: int = 0,
-    cancel_check: Optional[callable] = None,
-    on_step: Optional[callable] = None,
-    dump_script: str = "",
-    dump_stage: str = "",
-    dump_out: str = "",
-    **id_overrides: str,
+    timeout_s: int,
+    cancel_check: Optional[callable],
+    on_step: Optional[callable],
+    hang_step: str = "report-printer",
 ) -> List[StepEvent]:
-    """驱动 DIALux 报表打印链，产出 PDF（真机段，未验证）。
-
-    参数:
-        pdf_path: 目标 PDF 路径（绝对路径；中间目录会自动创建）。
-        id_overrides: 逃生舱——``report_menu_id`` / ``report_tab_index`` /
-            ``print_menu_id`` / ``printer_combo_id`` / ``save_button_id`` /
-            ``file_name_id``，用于钉死控件（键名一律 **snake_case**，与
-            ``real_action.py`` 把 ``ids`` 摊成 kwargs 的口径一致；
-            2026-10-19 开跑信曾误写成“同 ps1 参数”的 PascalCase，勘误已发）。
-        cancel_check: 每读一行调用，返回 True 时中止。
-
-    返回: StepEvent 列表；``succeeded(events)``（末步 report-done）判断跑完。
-    """
-    if not REPORT_PS1.exists():
-        raise FileNotFoundError(f"报表驱动脚本缺失：{REPORT_PS1}")
-
-    out = Path(pdf_path).resolve()
-    out.parent.mkdir(parents=True, exist_ok=True)
-
-    cmd = [
-        powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
-        "-File", str(REPORT_PS1),
-        "-PdfPath", str(out),
-        "-ProcessName", process_name,
-        "-WaitTimeoutMs", str(int(wait_timeout_s * 1000)),
-    ]
-    if target_pid and int(target_pid) > 0:
-        cmd += ["-TargetPid", str(int(target_pid))]
-    for key, flag in (
-        ("report_menu_id", "-ReportMenuId"),
-        ("report_tab_index", "-ReportTabIndex"),
-        ("print_menu_id", "-PrintMenuId"),
-        ("printer_combo_id", "-PrinterComboId"),
-        ("save_button_id", "-SaveButtonId"),
-        ("file_name_id", "-FileNameId"),
-    ):
-        val = id_overrides.get(key)
-        if val:
-            cmd += [flag, str(val)]
-
-    # 诊断暂停钩子（只读）：显式传 dump_script 时，report.ps1 会在 dump_stage
-    # （report-mode / printdialog）调 report_page_dump.ps1 落盘证据后退出，不再
-    # 打印。默认全空 = 主链行为不变。
-    if dump_script:
-        cmd += ["-DumpScript", dump_script]
-    if dump_stage:
-        cmd += ["-PauseAfterStage", dump_stage]
-    if dump_out:
-        cmd += ["-DumpOutFile", dump_out]
-
-    crumb = out.parent / (out.stem + "_printer_crumb.txt")
-    stderr_path = out.parent / (out.stem + "_ps1_stderr.log")
-    try:
-        crumb.unlink()          # 上一跑的旧心跳会直接误导判定，先清
-    except FileNotFoundError:
-        pass
-    cmd += ["-BreadCrumbPath", str(crumb)]
-
-    logger.info("报表打印驱动启动：%s（面包屑 %s，stderr %s）", out, crumb.name, stderr_path.name)
-
+    """公共 PowerShell 报表子进程执行器（pump + 心跳看门狗 + 产物闸）。"""
     events: List[StepEvent] = []
     started = time.time()
     try:
@@ -414,8 +356,8 @@ def export_report(
             detail = _external_hang_detail(crumb, started)
             if detail is not None and proc.poll() is None:
                 ev = StepEvent(
-                    name="report-printer",
-                    title=_REPORT_STEPS.get("report-printer", "report-printer"),
+                    name=hang_step,
+                    title=_REPORT_STEPS.get(hang_step, hang_step),
                     ok=False,
                     detail=detail,
                     progress=min(100.0, len(events) / len(_REPORT_STEPS) * 100.0),
@@ -484,7 +426,7 @@ def export_report(
                 events[-1].progress if events else 0.0,
             )
         )
-    # 打印段成功才验产物：打印失败仍是打印的账，这里不重复记一条（两段各自可辨）。
+    # 打印/导出段成功才验产物：导出段失败仍是导出段的账，这里不重复记一条（两段各自可辨）。
     if not cancelled and exported_ok(events):
         art_ok, art_detail = check_report_artifact(out)
         ev = StepEvent(
@@ -505,6 +447,228 @@ def export_report(
         if on_step is not None:
             on_step(ev)
     return events
+
+
+def export_report_saveas(
+    pdf_path: str | Path,
+    *,
+    process_name: str = "DIALux_x64",
+    timeout_s: int = 180,
+    wait_timeout_s: int = 60,
+    render_full: bool = True,
+    render_timeout_s: int = 30,
+    target_pid: int = 0,
+    saveas_menu_id: str = "",
+    cancel_check: Optional[callable] = None,
+    on_step: Optional[callable] = None,
+) -> List[StepEvent]:
+    """驱动 DIALux 14.1 原生「另存为 → PDF」通道导出矢量 PDF（含完整渲染可选）。"""
+    if not REPORT_SAVEAS_PS1.exists():
+        raise FileNotFoundError(f"原生另存为脚本缺失：{REPORT_SAVEAS_PS1}")
+
+    out = Path(pdf_path).resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", str(REPORT_SAVEAS_PS1),
+        "-PdfPath", str(out),
+        "-ProcessName", process_name,
+        "-WaitTimeoutMs", str(int(wait_timeout_s * 1000)),
+        "-RenderFull", "1" if render_full else "0",
+        "-RenderTimeoutMs", str(int(render_timeout_s * 1000)),
+    ]
+    if target_pid and int(target_pid) > 0:
+        cmd += ["-TargetPid", str(int(target_pid))]
+    if saveas_menu_id:
+        cmd += ["-SaveAsMenuId", str(saveas_menu_id)]
+
+    crumb = out.parent / (out.stem + "_saveas_crumb.txt")
+    stderr_path = out.parent / (out.stem + "_saveas_stderr.log")
+    try:
+        crumb.unlink()
+    except FileNotFoundError:
+        pass
+    cmd += ["-BreadCrumbPath", str(crumb)]
+
+    logger.info("报表原生另存驱动启动：%s（面包屑 %s，stderr %s）", out, crumb.name, stderr_path.name)
+    return _run_report_ps1(
+        cmd,
+        out,
+        crumb,
+        stderr_path,
+        timeout_s=timeout_s,
+        cancel_check=cancel_check,
+        on_step=on_step,
+        hang_step="report-save",
+    )
+
+
+def _export_report_print(
+    pdf_path: str | Path,
+    *,
+    process_name: str = "DIALux_x64",
+    timeout_s: int = 180,
+    wait_timeout_s: int = 60,
+    target_pid: int = 0,
+    cancel_check: Optional[callable] = None,
+    on_step: Optional[callable] = None,
+    dump_script: str = "",
+    dump_stage: str = "",
+    dump_out: str = "",
+    **id_overrides: str,
+) -> List[StepEvent]:
+    """旧打印通道（report.ps1 → Microsoft Print to PDF）。"""
+    if not REPORT_PS1.exists():
+        raise FileNotFoundError(f"报表驱动脚本缺失：{REPORT_PS1}")
+
+    out = Path(pdf_path).resolve()
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        powershell_exe(), "-NoProfile", "-ExecutionPolicy", "Bypass",
+        "-File", str(REPORT_PS1),
+        "-PdfPath", str(out),
+        "-ProcessName", process_name,
+        "-WaitTimeoutMs", str(int(wait_timeout_s * 1000)),
+    ]
+    if target_pid and int(target_pid) > 0:
+        cmd += ["-TargetPid", str(int(target_pid))]
+    for key, flag in (
+        ("report_menu_id", "-ReportMenuId"),
+        ("report_tab_index", "-ReportTabIndex"),
+        ("print_menu_id", "-PrintMenuId"),
+        ("printer_combo_id", "-PrinterComboId"),
+        ("save_button_id", "-SaveButtonId"),
+        ("file_name_id", "-FileNameId"),
+    ):
+        val = id_overrides.get(key)
+        if val:
+            cmd += [flag, str(val)]
+
+    # 诊断暂停钩子（只读）：显式传 dump_script 时，report.ps1 会在 dump_stage
+    # （report-mode / printdialog）调 report_page_dump.ps1 落盘证据后退出，不再
+    # 打印。默认全空 = 主链行为不变。
+    if dump_script:
+        cmd += ["-DumpScript", dump_script]
+    if dump_stage:
+        cmd += ["-PauseAfterStage", dump_stage]
+    if dump_out:
+        cmd += ["-DumpOutFile", dump_out]
+
+    crumb = out.parent / (out.stem + "_printer_crumb.txt")
+    stderr_path = out.parent / (out.stem + "_ps1_stderr.log")
+    try:
+        crumb.unlink()          # 上一跑的旧心跳会直接误导判定，先清
+    except FileNotFoundError:
+        pass
+    cmd += ["-BreadCrumbPath", str(crumb)]
+
+    logger.info("报表打印驱动启动：%s（面包屑 %s，stderr %s）", out, crumb.name, stderr_path.name)
+    return _run_report_ps1(
+        cmd,
+        out,
+        crumb,
+        stderr_path,
+        timeout_s=timeout_s,
+        cancel_check=cancel_check,
+        on_step=on_step,
+        hang_step="report-printer",
+    )
+
+
+def export_report(
+    pdf_path: str | Path,
+    *,
+    process_name: str = "DIALux_x64",
+    timeout_s: int = 180,
+    wait_timeout_s: int = 60,
+    target_pid: int = 0,
+    mode: str = "print",
+    render_full: bool = True,
+    render_timeout_s: int = 30,
+    cancel_check: Optional[callable] = None,
+    on_step: Optional[callable] = None,
+    dump_script: str = "",
+    dump_stage: str = "",
+    dump_out: str = "",
+    **id_overrides: str,
+) -> List[StepEvent]:
+    """驱动 DIALux 报表导出为 PDF，并校验文本层页数/字符数。
+
+    参数:
+        pdf_path: 目标 PDF 路径（绝对路径；中间目录会自动创建）。
+        mode: 导出模式——``"print"``（默认兼容旧打印链 ``report.ps1``）、
+            ``"saveas"``（原生「另存为 → PDF」``report_saveas.ps1``）、
+            ``"auto"``（优先原生另存为，非取消失败自动降级旧打印链）。
+        render_full: 原生另存为前是否渲染完整多页报表（默认 True）。
+        render_timeout_s: 完整渲染轮询上限秒数（默认 30）。
+        id_overrides: 逃生舱——``report_menu_id`` / ``report_tab_index`` /
+            ``print_menu_id`` / ``printer_combo_id`` / ``save_button_id`` /
+            ``file_name_id`` / ``saveas_menu_id``。
+        cancel_check: 每读一行调用，返回 True 时中止。
+
+    返回: StepEvent 列表；``exported_ok(events)`` 判断是否完好产出。
+    """
+    m = str(mode or "print").strip().lower()
+    if m == "print":
+        return _export_report_print(
+            pdf_path,
+            process_name=process_name,
+            timeout_s=timeout_s,
+            wait_timeout_s=wait_timeout_s,
+            target_pid=target_pid,
+            cancel_check=cancel_check,
+            on_step=on_step,
+            dump_script=dump_script,
+            dump_stage=dump_stage,
+            dump_out=dump_out,
+            **id_overrides,
+        )
+    if m == "saveas":
+        return export_report_saveas(
+            pdf_path,
+            process_name=process_name,
+            timeout_s=timeout_s,
+            wait_timeout_s=wait_timeout_s,
+            render_full=render_full,
+            render_timeout_s=render_timeout_s,
+            target_pid=target_pid,
+            saveas_menu_id=str(id_overrides.get("saveas_menu_id") or ""),
+            cancel_check=cancel_check,
+            on_step=on_step,
+        )
+    if m == "auto":
+        events = export_report_saveas(
+            pdf_path,
+            process_name=process_name,
+            timeout_s=timeout_s,
+            wait_timeout_s=wait_timeout_s,
+            render_full=render_full,
+            render_timeout_s=render_timeout_s,
+            target_pid=target_pid,
+            saveas_menu_id=str(id_overrides.get("saveas_menu_id") or ""),
+            cancel_check=cancel_check,
+            on_step=on_step,
+        )
+        if exported_ok(events) or any(e.name == "cancelled" for e in events):
+            return events
+        fail_reason = next((f"{e.name}: {e.detail}" for e in events if not e.ok), "saveas-failed")
+        logger.warning("原生另存为 PDF 失败（%s），自动降级到旧打印通道", fail_reason)
+        return _export_report_print(
+            pdf_path,
+            process_name=process_name,
+            timeout_s=timeout_s,
+            wait_timeout_s=wait_timeout_s,
+            target_pid=target_pid,
+            cancel_check=cancel_check,
+            on_step=on_step,
+            dump_script=dump_script,
+            dump_stage=dump_stage,
+            dump_out=dump_out,
+            **id_overrides,
+        )
+    raise ValueError(f"不支持的导出 mode={mode!r}（只认 print / saveas / auto）")
 
 
 def exported_ok(events: List[StepEvent]) -> bool:

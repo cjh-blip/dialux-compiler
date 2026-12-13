@@ -243,6 +243,7 @@ def _ch_calc_surfaces(params: Dict[str, Any], emit: Any,
     events = create_calc_surfaces(
         surfaces,
         save=True if save is None else bool(save),
+        target_pid=int(params.get("target_pid") or 0),
         cancel_check=cancel,
         on_step=emit,
     )
@@ -312,6 +313,7 @@ def _ch_calc_points(params: Dict[str, Any], emit: Any,
     events = create_calc_points(
         points,
         save=True if save is None else bool(save),
+        target_pid=int(params.get("target_pid") or 0),
         dedupe=dedupe,
         allow_empty_panel=allow_empty_panel,
         cancel_check=cancel,
@@ -376,6 +378,9 @@ def _ch_ugr(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[
     return result.ok, data, "" if result.ok else _events_err(result.events)
 
 
+_PRINT_ID_KEYS = ("print_menu_id", "printer_combo_id", "file_name_id", "save_button_id")
+
+
 def _ch_export_report(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
     from src.executor.uia.report import export_report, extract_text_layer
 
@@ -385,11 +390,23 @@ def _ch_export_report(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[b
     ids = params.get("ids") or {}
     if not isinstance(ids, dict):
         raise ValueError("参数 ids 必须是对象（控件 id 逃生舱：report.ps1 是骨架，首跑用它钉 id）")
-    events = export_report(pdf, target_pid=int(params.get("target_pid") or 0),
-                           cancel_check=cancel, on_step=emit,
-                           **{str(k): str(v) for k, v in ids.items()})
+    raw_mode = params.get("mode")
+    if raw_mode in (None, ""):
+        mode = "print" if any(k in ids for k in _PRINT_ID_KEYS) else "auto"
+    else:
+        mode = str(raw_mode).strip().lower()
+    render_full = True if params.get("render_full") is None else bool(params.get("render_full"))
+    events = export_report(
+        pdf,
+        target_pid=int(params.get("target_pid") or 0),
+        mode=mode,
+        render_full=render_full,
+        cancel_check=cancel,
+        on_step=emit,
+        **{str(k): str(v) for k, v in ids.items()},
+    )
     ok = _ev_ok(events)
-    data: Dict[str, Any] = {"steps": len(events), "pdf": str(pdf)}
+    data: Dict[str, Any] = {"steps": len(events), "pdf": str(pdf), "mode": mode}
     if not ok:
         return False, data, _events_err(events)
     try:
@@ -397,7 +414,7 @@ def _ch_export_report(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[b
         data["text_chars"] = len(text)
         data["pages"] = text.count("===== PAGE")
     except Exception as exc:                      # 打印段成了、文本层挂了：如实分段报
-        return False, data, f"打印成功但文本层提取失败：{type(exc).__name__}：{exc}"
+        return False, data, f"导出成功但文本层提取失败：{type(exc).__name__}：{exc}"
     return True, data, ""
 
 
