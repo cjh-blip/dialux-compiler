@@ -26,6 +26,7 @@ param(
 $ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+Add-Type -AssemblyName WindowsBase
 
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding($false) } catch { }
 
@@ -259,12 +260,135 @@ if ($prAnchor -eq $null) {
         if ($trc -eq $null -or $trc.Width -le 0) { continue }
         if ($tnm.IndexOf('OutputMode') -ge 0) { $outTab = $te; break }
     }
-    if ($outTab -eq $null) {
-        Fail 'report-mode' 'output-mode-tab-not-found'
+    if ($outTab -ne $null) {
+        $modeVia = 'output-tab:' + (Invoke-OrClick $outTab)
+        Start-Sleep -Milliseconds 600
+        $prAnchor = ById 'ButtonPrintDocument' 5000 $main
+    } else {
+        # Fallback: Report/Export strip labels lack UIA TabItems when inactive;
+        # cluster ModeSelectionTabControl rows and FromPoint-scan along the mode row.
+        $tabsRoot = ById 'ModeSelectionTabControl' 2500 $main
+        $scanTabs = $allTabs
+        if ($tabsRoot -ne $null) {
+            try { $scanTabs = $tabsRoot.FindAll([System.Windows.Automation.TreeScope]::Descendants, $tabCond) } catch { }
+        }
+        $items4 = @()
+        for ($q = 0; $q -lt $scanTabs.Count; $q++) {
+            try {
+                $r4 = $scanTabs.Item($q).Current.BoundingRectangle
+                if ($r4.Width -le 0) { continue }
+                $nmA = ''
+                try { $nmA = [string]$scanTabs.Item($q).Current.Name } catch { $nmA = '' }
+                $items4 += [pscustomobject]@{
+                    X    = [double]$r4.X
+                    R    = [double]($r4.X + $r4.Width)
+                    Cy   = [double]($r4.Y + ($r4.Height / 2.0))
+                    Name = $nmA
+                }
+            } catch { }
+        }
+        if ($items4.Count -eq 0) {
+            Fail 'report-mode' 'modebar-tabitems-empty'
+        }
+        $items4 = @($items4 | Sort-Object -Property Cy)
+        $rows4 = @()
+        $curRow = @()
+        $anchorCy = 0.0
+        foreach ($itA in $items4) {
+            if ($curRow.Count -eq 0) {
+                $curRow = @($itA)
+                $anchorCy = $itA.Cy
+            } elseif ([math]::Abs(($itA.Cy - $anchorCy)) -le 8.0) {
+                $curRow += $itA
+            } else {
+                $rows4 += ,$curRow
+                $curRow = @($itA)
+                $anchorCy = $itA.Cy
+            }
+        }
+        if ($curRow.Count -gt 0) { $rows4 += ,$curRow }
+        $pick4 = $null
+        foreach ($rowA in $rows4) {
+            $anchorHit = $false
+            foreach ($itB in $rowA) {
+                if ($itB.Name -match 'ResultMode') { $anchorHit = $true; break }
+            }
+            if ($anchorHit) { $pick4 = $rowA; break }
+        }
+        if ($pick4 -eq $null) {
+            $candA = @()
+            foreach ($rowA in $rows4) {
+                if ($rowA.Count -lt 2) { continue }
+                $mnB = [double]::MaxValue
+                $mxB = 0.0
+                $cySum = 0.0
+                foreach ($itB in $rowA) {
+                    if ($itB.X -lt $mnB) { $mnB = $itB.X }
+                    if ($itB.R -gt $mxB) { $mxB = $itB.R }
+                    $cySum += $itB.Cy
+                }
+                $candA += [pscustomobject]@{ Row = $rowA; Cy = ($cySum / $rowA.Count); Span = ($mxB - $mnB) }
+            }
+            if ($candA.Count -gt 0) {
+                $bestA = $candA | Sort-Object -Property @{Expression = 'Cy'; Ascending = $true}, @{Expression = 'Span'; Descending = $true} | Select-Object -First 1
+                $pick4 = $bestA.Row
+            }
+        }
+        if ($pick4 -eq $null) {
+            Fail 'report-mode' 'modebar-row-empty'
+        }
+        $minX = [double]::MaxValue
+        $maxX = 0.0
+        $midY = 0.0
+        foreach ($itC in $pick4) {
+            if ($itC.X -lt $minX) { $minX = $itC.X }
+            if ($itC.R -gt $maxX) { $maxX = $itC.R }
+            $midY += $itC.Cy
+        }
+        $midY = [int]($midY / $pick4.Count)
+        $scanX0 = [int]($minX - 8)
+        $scanX1 = [int]($maxX + 320)
+        $repW = -join ([char[]]@(0x62A5, 0x8868))
+        $expW = -join ([char[]]@(0x5BFC, 0x51FA))
+        $hitRep = $null
+        $hitRepX = 0
+        $hitExp = $null
+        $hitExpX = 0
+        $hits = @()
+        for ($sx = $scanX0; $sx -le $scanX1; $sx += 8) {
+            $el4 = $null
+            try { $el4 = [System.Windows.Automation.AutomationElement]::FromPoint((New-Object System.Windows.Point($sx, $midY))) } catch { }
+            if ($el4 -eq $null) { continue }
+            $nm4 = ''
+            try { $nm4 = [string]$el4.Current.Name } catch { }
+            $nm4 = ($nm4 -replace '\s+', ' ').Trim()
+            if ($nm4 -eq '') { continue }
+            if ($hits.Count -lt 10) {
+                $short = if ($nm4.Length -gt 24) { $nm4.Substring(0, 24) } else { $nm4 }
+                $hits += ("{0}:{1}" -f $sx, (Esc $short))
+            }
+            if ($hitRep -eq $null -and $nm4.IndexOf($repW) -ge 0) { $hitRep = $el4; $hitRepX = $sx }
+            if ($hitExp -eq $null -and $nm4.IndexOf($expW) -ge 0) { $hitExp = $el4; $hitExpX = $sx }
+        }
+        $target4 = if ($hitRep -ne $null) { $hitRep } else { $hitExp }
+        $targetX = if ($hitRep -ne $null) { $hitRepX } else { $hitExpX }
+        if ($target4 -eq $null) {
+            Fail 'report-mode' ("modebar-scan-miss hits='{0}'" -f ($hits -join ' ; '))
+        }
+        $rw4 = 0.0; $rh4 = 0.0
+        try { $r4b = $target4.Current.BoundingRectangle; $rw4 = $r4b.Width; $rh4 = $r4b.Height } catch { }
+        if ($rw4 -gt 0 -and $rh4 -gt 0) {
+            $modeVia = 'modebar-scan:' + (Invoke-OrClick $target4)
+        } else {
+            [void][RPSA.U]::SetCursorPos($targetX, $midY)
+            Start-Sleep -Milliseconds 120
+            [RPSA.U]::mouse_event(0x0002, 0, 0, 0, [UIntPtr]::Zero)
+            [RPSA.U]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
+            $modeVia = 'modebar-scan:pixel'
+        }
+        Start-Sleep -Milliseconds 800
+        $prAnchor = ById 'ButtonPrintDocument' 5000 $main
     }
-    $modeVia = Invoke-OrClick $outTab
-    Start-Sleep -Milliseconds 600
-    $prAnchor = ById 'ButtonPrintDocument' 5000 $main
     if ($prAnchor -eq $null) {
         Fail 'report-mode' ("report-toolbar-not-visible via={0}" -f $modeVia)
     }

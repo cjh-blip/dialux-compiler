@@ -110,6 +110,7 @@ def test_saveas_ps1_static_contracts_and_no_hardcoded_coords():
     assert "201" not in t
 
     # 关键 UIA / Win32 控件与安全原语
+    assert "FromPoint" in t and "0x62A5" in t and "ModeSelectionTabControl" in t
     for token in (
         "aid_RenderProjectDocument",
         "ButtonPrintDocument",
