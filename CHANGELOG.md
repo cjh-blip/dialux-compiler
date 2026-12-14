@@ -3,18 +3,22 @@
 > 版本号以 `CHANGELOG.md` 顶部为准；只有合入 `main` 时才对外发版。
 > 口径：PATCH 只修 bug，MINOR 加能力（旧产物照读），MAJOR 断兼容。
 
-## 未发布（`fix/save-prompt-hardening` 分支演进）
+## v0.11.0 — 2026-12-14
+
+与 `optiflow-app v0.11.0`、`optiflow v0.11.0` 同批完成两轮真机闭环验收。
 
 ### 新增与真机打通
 
 - **D1 批量换型在 DIALux evo 14.1 真机跑通**：STF 导入 28 盏占位灯 + `replace_luminaires` 按型号批量替换实测通过（`LuminaireElement = 28`、`LuminairePrototype = 2`，坐标 28/28 匹配）。
-- **只读排障工具**：新增 `dump_dialux_tree.ps1`，用于定位真机 UIA 控件树与目录列表项。
+- **DIALux 14.1 原生另存为 PDF 通道**：新增 `report_saveas.ps1` 与 `export_report_saveas`（`mode="auto"` 优先矢量另存、非取消失败降级打印），收编 `target_pid` 透传；真机导出 51 页原生 PDF `7,487,470 B`。
+- **IR 扩展（Task 2.4）与只读排障**：IR 扩展门窗/分区挂高 `Z`/反射比与 STF 导出；新增 `dump_dialux_tree.ps1` 定位真机 UIA 控件树。
 
 ### 修复
 
+- **原生保存框与计算工具导航**：`calc_surfaces.ps1` / `calc_points.ps1` 新增 `EnsureCalcObjectTool()`（换型后通过 Construction 菜单进入计算对象工具）；`report_saveas.ps1` 补齐 `modebar-scan` 兜底切入报表页，并用 `[IntPtr]` 封送 `WM_GETTEXT` / `EM_SETSEL` / `EM_REPLACESEL` 修复 Win11 `IFileSaveDialog` 跨进程路径填写。
 - **占位符源匹配与换型链路**：修正 `real_action` 透传 `source_ordinal` / `source_count` / `assume_selected` 参数；兼容 DIALux 14.1 中文占位名「请替换」按占位符序号匹配；单占位符兜底；导入向导后按 `CatalogListBox` 实际打开结果重试；开启点灯位选择探测失败不阻断。
 - **14.1 弹窗与死 PID 兜底**：`export_report` 覆盖确认框兼容 `Pane` 后代点击与 `BM_CLICK` 兜底；`Close-Popups` 处理 WPF 提示框；`target_pid` 失效或 WMI `MainWindowHandle=0` 时按进程名重找窗口（覆盖 `calc` / `report` / `calc_surfaces`）。
-- **文档与门禁**：`KANBAN.md` 与 `README.md` 更新至 2026-12-12 实测基线（`560 passed / 3 skipped`，ruff 0 errors）。
+- **门禁与文档**：`KANBAN.md`、`README.md` 与全量基线更新；实测 `pytest tests/ -q` `568 passed / 3 skipped`，`ruff check .` 0 errors（2026-12-14）。
 
 ## v0.6.6 — 2026-12-09
 
