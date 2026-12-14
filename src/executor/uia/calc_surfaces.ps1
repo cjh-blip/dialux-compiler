@@ -277,8 +277,24 @@ $surfaces = @($plan.surfaces)
 if ($surfaces.Count -eq 0) { Fail 'plan' 'no-surfaces' }
 Emit 'plan' 'ok' ("count=" + $surfaces.Count + " place=" + $PlaceButton)
 
-# ---- arm the "calculation surface" object type ------------------------------
-function ArmSurfaceType() {
+# ---- ensure calculation object tool is active, then arm calculation surface --
+function EnsureCalcObjectTool() {
+    if ((ById $PlaceButton 800) -ne $null) { return $true }
+    $construction = ById 'MenuGotoConstructionMode' 6000
+    if ($construction -ne $null) {
+        try { $construction.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse() } catch { }
+        Start-Sleep -Milliseconds 300
+        try { $construction.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand() } catch { }
+        Start-Sleep -Milliseconds 800
+        $tool = ById 'MenuGotoShowCalculationObjectTool' 6000
+        if ($tool -ne $null) {
+            try {
+                $tool.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                Start-Sleep -Milliseconds 1500
+                if ((ById $PlaceButton 2500) -ne $null) { return $true }
+            } catch { }
+        }
+    }
     $tb = $null
     $cond = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
@@ -295,6 +311,11 @@ function ArmSurfaceType() {
     try { $tab.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() }
     catch { Emit 'nav' 'fail' 'tab-select-failed'; return $false }
     Start-Sleep -Milliseconds 1600
+    return $true
+}
+
+function ArmSurfaceType() {
+    if (-not (EnsureCalcObjectTool)) { return $false }
     $liCond = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::ListItem)

@@ -270,8 +270,29 @@ $points = @($plan.points)
 if ($points.Count -eq 0) { Fail 'plan' 'no-points' }
 Emit 'plan' 'ok' ("count=" + $points.Count)
 
-# ---- arm the "calculation point" object type -------------------------------
+# ---- ensure calculation object tool is active, then arm calculation point ----
+function EnsureCalcObjectTool() {
+    if ((ById 'aid_NewPointCalculationObject' 800) -ne $null) { return $true }
+    $construction = ById 'MenuGotoConstructionMode' 6000
+    if ($construction -ne $null) {
+        try { $construction.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse() } catch { }
+        Start-Sleep -Milliseconds 300
+        try { $construction.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand() } catch { }
+        Start-Sleep -Milliseconds 800
+        $tool = ById 'MenuGotoShowCalculationObjectTool' 6000
+        if ($tool -ne $null) {
+            try {
+                $tool.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                Start-Sleep -Milliseconds 1500
+                if ((ById 'aid_NewPointCalculationObject' 2500) -ne $null) { return $true }
+            } catch { }
+        }
+    }
+    return $false
+}
+
 function ArmPointType() {
+    [void](EnsureCalcObjectTool)
     $liCond = New-Object System.Windows.Automation.PropertyCondition(
         [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
         [System.Windows.Automation.ControlType]::ListItem)
