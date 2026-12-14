@@ -52,6 +52,10 @@ namespace RPSA {
     [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, int m, IntPtr w, IntPtr l);
     [DllImport("user32.dll", CharSet=CharSet.Auto)]
     public static extern IntPtr SendMessageTimeout(IntPtr h, int m, UIntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
+    [DllImport("user32.dll", CharSet=CharSet.Auto, EntryPoint="SendMessageTimeout")]
+    public static extern IntPtr SendMessageTimeoutStr(IntPtr h, int m, UIntPtr w, string l, uint flags, uint timeout, out UIntPtr result);
+    [DllImport("user32.dll", CharSet=CharSet.Auto, EntryPoint="SendMessageTimeout")]
+    public static extern IntPtr SendMessageTimeoutBuf(IntPtr h, int m, UIntPtr w, StringBuilder l, uint flags, uint timeout, out UIntPtr result);
 
     public static IntPtr SafeSend(IntPtr h, int m, IntPtr w, IntPtr l) {
       UIntPtr res;
@@ -549,8 +553,9 @@ Emit 'report-pdf-options' 'ok' ("ok={0} open_after_unchecked={1}" -f $okVia, $op
 # ------------------------------------------------------- 5) save file dialog
 $hSave = Wait-Dialog $DialogTimeoutMs $hOptsSkip 'report-save'
 if ($hSave -eq [IntPtr]::Zero) { Fail 'report-save' 'save-dialog-not-found' }
+Start-Sleep -Milliseconds 350
 
-$combo = $null
+$combo = [IntPtr]::Zero
 $hEditS = [IntPtr]::Zero
 $saveHop = 'init'
 try {
@@ -584,6 +589,7 @@ if ($hEditS -eq [IntPtr]::Zero) {
                 $d4 = [RPSA.U]::FindWindowEx($d3, [IntPtr]::Zero, 'ComboBox', [NullString]::Value)
                 if ($d4 -eq [IntPtr]::Zero) { $saveHop = 'dive-combo-miss' }
                 else {
+                    $combo = $d4
                     $ed4 = [RPSA.U]::FindWindowEx($d4, [IntPtr]::Zero, 'Edit', [NullString]::Value)
                     if ($ed4 -eq [IntPtr]::Zero) { $saveHop = 'dive-edit-miss' }
                     else { $hEditS = $ed4; $saveHop = 'dive' }
@@ -635,6 +641,29 @@ if ($hEditS -eq [IntPtr]::Zero -and $combo -ne [IntPtr]::Zero) {
 }
 $fillH = if ($hEditS -ne [IntPtr]::Zero) { $hEditS } else { $combo }
 $fillVia = 'none'
+$wantPath = $PdfPath.Trim()
+$lastGot = ''
+
+function Read-EditText([IntPtr]$hWnd, $elObj) {
+    if ($hWnd -ne [IntPtr]::Zero) {
+        try {
+            $sbR = New-Object System.Text.StringBuilder 1024
+            $rOut = [UIntPtr]::Zero
+            $okR = [RPSA.U]::SendMessageTimeoutBuf($hWnd, 0x000D, [UIntPtr]1024, $sbR, 0x0002, 2000, [ref]$rOut)
+            if ($okR -ne [IntPtr]::Zero) {
+                $tR = $sbR.ToString()
+                if (-not [string]::IsNullOrEmpty($tR)) { return $tR }
+            }
+        } catch { }
+    }
+    if ($elObj -ne $null) {
+        try {
+            $vR = $elObj.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value
+            if ($vR -ne $null) { return [string]$vR }
+        } catch { }
+    }
+    return ''
+}
 
 $edEl2 = $null
 try {
@@ -642,41 +671,56 @@ try {
         $edEl2 = [System.Windows.Automation.AutomationElement]::FromHandle($hEditS)
     }
 } catch { }
-if ($edEl2 -ne $null) {
+$cbEl2 = $null
+try {
+    if ($combo -ne [IntPtr]::Zero) {
+        $cbEl2 = [System.Windows.Automation.AutomationElement]::FromHandle($combo)
+    }
+} catch { }
+
+# Leg 1: UIA ValuePattern on Edit then ComboBox, verified via Read-EditText
+foreach ($elCand in @($edEl2, $cbEl2)) {
+    if ($fillVia -ne 'none' -or $elCand -eq $null) { continue }
     try {
-        $vp = $edEl2.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
-        $vp.SetValue($PdfPath)
+        $vp = $elCand.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern)
+        $vp.SetValue($wantPath)
         Start-Sleep -Milliseconds 250
-        $got = ''
-        try { $got = [string]$vp.Current.Value } catch { }
-        if ($got.Trim() -eq $PdfPath.Trim()) { $fillVia = 'uia-value' }
+        $lastGot = (Read-EditText $fillH $elCand).Trim()
+        if ($lastGot -eq $wantPath) { $fillVia = 'uia-value' }
     } catch { }
 }
 
-if ($fillVia -eq 'none') {
+# Leg 2: Cross-process EM_SETSEL(0,-1) + EM_REPLACESEL (triggers EN_CHANGE on IFileSaveDialog)
+if ($fillVia -eq 'none' -and $fillH -ne [IntPtr]::Zero) {
+    try {
+        $rS = [UIntPtr]::Zero
+        [void][RPSA.U]::SendMessageTimeout($fillH, 0x00B1, [UIntPtr]::Zero, [IntPtr](-1), 0x0002, 2000, [ref]$rS)
+        [void][RPSA.U]::SendMessageTimeoutStr($fillH, 0x00C2, [UIntPtr]1, $wantPath, 0x0002, 3000, [ref]$rS)
+        Start-Sleep -Milliseconds 250
+        $lastGot = (Read-EditText $fillH $edEl2).Trim()
+        if ($lastGot -eq $wantPath) { $fillVia = 'em-replacesel' }
+    } catch { }
+}
+
+# Leg 3: Unconditional Set-Clipboard + EM_SETSEL(0,-1) + WM_PASTE, verified via Read-EditText
+if ($fillVia -eq 'none' -and $fillH -ne [IntPtr]::Zero) {
     $oldClip = $null
     $clipOk = $false
     try { $oldClip = Get-Clipboard -Raw; $clipOk = $true } catch { }
-    if ($clipOk) {
-        try {
-            Set-Clipboard -Value $PdfPath
-            [void][RPSA.U]::SendMessage($fillH, 0x0302, [IntPtr]::Zero, [IntPtr]::Zero)
-            Start-Sleep -Milliseconds 300
-        } catch { }
-        try { Set-Clipboard -Value $oldClip } catch { }
-        $sb1 = New-Object System.Text.StringBuilder 1024
-        [void][RPSA.U]::GetWindowText($fillH, $sb1, 1024)
-        if ($sb1.ToString().Trim().Length -gt 0) { $fillVia = 'clipboard' }
-    }
+    try {
+        $rC = [UIntPtr]::Zero
+        Set-Clipboard -Value $wantPath
+        [void][RPSA.U]::SendMessageTimeout($fillH, 0x00B1, [UIntPtr]::Zero, [IntPtr](-1), 0x0002, 2000, [ref]$rC)
+        [void][RPSA.U]::SendMessageTimeout($fillH, 0x0302, [UIntPtr]::Zero, [IntPtr]::Zero, 0x0002, 3000, [ref]$rC)
+        Start-Sleep -Milliseconds 300
+    } catch { }
+    if ($clipOk -and $oldClip -ne $null) { try { Set-Clipboard -Value $oldClip } catch { } }
+    $lastGot = (Read-EditText $fillH $edEl2).Trim()
+    if ($lastGot -eq $wantPath) { $fillVia = 'clipboard' }
 }
 
 if ($fillVia -eq 'none') {
-    [void][RPSA.U]::SetWindowText($fillH, $PdfPath)
-    Start-Sleep -Milliseconds 400
-    $sb2 = New-Object System.Text.StringBuilder 1024
-    [void][RPSA.U]::GetWindowText($fillH, $sb2, 1024)
-    if ($sb2.ToString().Trim().Length -eq 0) { Fail 'report-save' 'filename-fill-had-no-effect' }
-    $fillVia = 'settext-fallback'
+    Fail 'report-save' ("filename-verify-failed hop={0} got='{1}'" -f $saveHop, (Esc $lastGot))
 }
 
 $saveBtn = [RPSA.U]::GetDlgItem($hSave, 1)
