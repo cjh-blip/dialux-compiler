@@ -53,9 +53,11 @@ namespace RPSA {
     [DllImport("user32.dll", CharSet=CharSet.Auto)]
     public static extern IntPtr SendMessageTimeout(IntPtr h, int m, UIntPtr w, IntPtr l, uint flags, uint timeout, out UIntPtr result);
     [DllImport("user32.dll", CharSet=CharSet.Auto, EntryPoint="SendMessageTimeout")]
-    public static extern IntPtr SendMessageTimeoutStr(IntPtr h, int m, UIntPtr w, string l, uint flags, uint timeout, out UIntPtr result);
+    public static extern IntPtr SendMessageTimeoutStr(IntPtr h, int m, IntPtr w, string l, uint flags, uint timeout, out IntPtr result);
     [DllImport("user32.dll", CharSet=CharSet.Auto, EntryPoint="SendMessageTimeout")]
-    public static extern IntPtr SendMessageTimeoutBuf(IntPtr h, int m, UIntPtr w, StringBuilder l, uint flags, uint timeout, out UIntPtr result);
+    public static extern IntPtr SendMessageTimeoutBuf(IntPtr h, int m, IntPtr w, StringBuilder l, uint flags, uint timeout, out IntPtr result);
+    [DllImport("user32.dll", CharSet=CharSet.Auto, EntryPoint="SendMessageTimeout")]
+    public static extern IntPtr SendMessageTimeoutPtr(IntPtr h, int m, IntPtr w, IntPtr l, uint flags, uint timeout, out IntPtr result);
 
     public static IntPtr SafeSend(IntPtr h, int m, IntPtr w, IntPtr l) {
       UIntPtr res;
@@ -648,8 +650,8 @@ function Read-EditText([IntPtr]$hWnd, $elObj) {
     if ($hWnd -ne [IntPtr]::Zero) {
         try {
             $sbR = New-Object System.Text.StringBuilder 1024
-            $rOut = [UIntPtr]::Zero
-            $okR = [RPSA.U]::SendMessageTimeoutBuf($hWnd, 0x000D, [UIntPtr]1024, $sbR, 0x0002, 2000, [ref]$rOut)
+            $rOut = [IntPtr]::Zero
+            $okR = [RPSA.U]::SendMessageTimeoutBuf($hWnd, 0x000D, [IntPtr]1024, $sbR, 0x0002, 2000, [ref]$rOut)
             if ($okR -ne [IntPtr]::Zero) {
                 $tR = $sbR.ToString()
                 if (-not [string]::IsNullOrEmpty($tR)) { return $tR }
@@ -693,9 +695,9 @@ foreach ($elCand in @($edEl2, $cbEl2)) {
 # Leg 2: Cross-process EM_SETSEL(0,-1) + EM_REPLACESEL (triggers EN_CHANGE on IFileSaveDialog)
 if ($fillVia -eq 'none' -and $fillH -ne [IntPtr]::Zero) {
     try {
-        $rS = [UIntPtr]::Zero
-        [void][RPSA.U]::SendMessageTimeout($fillH, 0x00B1, [UIntPtr]::Zero, [IntPtr](-1), 0x0002, 2000, [ref]$rS)
-        [void][RPSA.U]::SendMessageTimeoutStr($fillH, 0x00C2, [UIntPtr]1, $wantPath, 0x0002, 3000, [ref]$rS)
+        $rS = [IntPtr]::Zero
+        [void][RPSA.U]::SendMessageTimeoutPtr($fillH, 0x00B1, [IntPtr]::Zero, [IntPtr](-1), 0x0002, 2000, [ref]$rS)
+        [void][RPSA.U]::SendMessageTimeoutStr($fillH, 0x00C2, [IntPtr]1, $wantPath, 0x0002, 3000, [ref]$rS)
         Start-Sleep -Milliseconds 250
         $lastGot = (Read-EditText $fillH $edEl2).Trim()
         if ($lastGot -eq $wantPath) { $fillVia = 'em-replacesel' }
@@ -708,10 +710,10 @@ if ($fillVia -eq 'none' -and $fillH -ne [IntPtr]::Zero) {
     $clipOk = $false
     try { $oldClip = Get-Clipboard -Raw; $clipOk = $true } catch { }
     try {
-        $rC = [UIntPtr]::Zero
+        $rC = [IntPtr]::Zero
         Set-Clipboard -Value $wantPath
-        [void][RPSA.U]::SendMessageTimeout($fillH, 0x00B1, [UIntPtr]::Zero, [IntPtr](-1), 0x0002, 2000, [ref]$rC)
-        [void][RPSA.U]::SendMessageTimeout($fillH, 0x0302, [UIntPtr]::Zero, [IntPtr]::Zero, 0x0002, 3000, [ref]$rC)
+        [void][RPSA.U]::SendMessageTimeoutPtr($fillH, 0x00B1, [IntPtr]::Zero, [IntPtr](-1), 0x0002, 2000, [ref]$rC)
+        [void][RPSA.U]::SendMessageTimeoutPtr($fillH, 0x0302, [IntPtr]::Zero, [IntPtr]::Zero, 0x0002, 3000, [ref]$rC)
         Start-Sleep -Milliseconds 300
     } catch { }
     if ($clipOk -and $oldClip -ne $null) { try { Set-Clipboard -Value $oldClip } catch { } }
@@ -720,6 +722,8 @@ if ($fillVia -eq 'none' -and $fillH -ne [IntPtr]::Zero) {
 }
 
 if ($fillVia -eq 'none') {
+    $rCl = [IntPtr]::Zero
+    try { [void][RPSA.U]::SendMessageTimeoutPtr($hSave, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero, 0x0002, 1000, [ref]$rCl) } catch { }
     Fail 'report-save' ("filename-verify-failed hop={0} got='{1}'" -f $saveHop, (Esc $lastGot))
 }
 
