@@ -4,24 +4,17 @@
 将 DWG/PDF/Excel 图纸通过解析→IR→规则引擎→执行器，自动在 DIALux evo 中完成建模。
 参考：Mrite（数据驱动）+ BetterGI（视觉操控桌面）。
 
-## 工具分工（2026-09-05 换代：Hermes / claude 子员工 / cc-switch 全部停用）
-
-架构师 2026-09-05 口头定案：「接下来就都用 DSH 桌面版进行开发，claude 跟 hermes 就不用了，
-现在都用 deepseek-v4-flash」。以下是现役分工。
+## 工具分工（现役口径）
 
 | 角色 | 工具 | 职责 | 边界 |
 |------|------|------|------|
 | 架构师/验收者 | 你（人） | 定 spec、审任务、验收、Git commit | 唯一决策者 |
-| 开发执行 | **DSH 桌面版**顶层会话（DeepSeek Harness） | 读写代码、跑门禁、改文档、驱动 DIALux | 直接执行，不再转包 |
-| 并行拆分 | DSH `subagent` / `subagent_fork` / `workflow` | 独立子任务、扇出调研 | 结果回主会话，不自行 commit |
-| 模型 | **deepseek-v4-flash**（`agent-default-model`） | 全链路 | 配置在 `~/.dsh/settings.yaml` |
-| 桌面操控 | 自研 `src/executor/uia/`（PowerShell UIA + Win32 窗口消息；`dialux_driver.ps1` 是唯一真机验证过的驱动） | 驱动 DIALux evo | 见 `KANBAN.md`「computer use 通道」；`dsh-computer-use-win` 插件仅是可选 OCR 后端 |
+| 开发执行 | 当前 Agent / IDE 顶层会话 | 读写代码、跑门禁、改文档、驱动 DIALux | 直接执行，不再转包历史 Hermes/`claude --agent` 体系；模型以当前会话配置为准 |
+| 并行拆分 | 当前会话 `subagent` / `workflow` | 独立子任务、扇出调研 | 结果回主会话，不自行 commit |
+| 桌面操控 | 自研 `src/executor/uia/`（PowerShell UIA + Win32 窗口消息；`dialux_driver.ps1` 是唯一真机验证过的驱动） | 驱动 DIALux evo | 见 `KANBAN.md`「computer use 通道」 |
 | 看板 | `KANBAN.md`（人工维护） | 状态流转、验收留痕 | 只追踪不承载执行 |
 
-> 历史体系（**勿再引用**）：Hermes v0.21 + kanban 派单、`claude --agent` 子员工执行、
-> 角色库 `~/.claude/agents/`、cc-switch v3.20.1 供模型、`dispatch_claude.sh` 派单脚本、
-> Alice / Trae Work / ZCode / Codex / WorkBuddy。这些文件和脚本在磁盘上仍存在但已不在链路里。
-> 换代前的规则文本见 git 历史（`ca69fc9` 及更早）。
+> 历史体系（**勿再引用**）：Hermes v0.21 + kanban 派单、`claude --agent` 子员工执行、`~/.claude/agents/`、cc-switch、`dispatch_claude.sh` 等旧脚本虽仍在磁盘但已不在链路里（旧规则见 git 历史 `ca69fc9` 及更早）。
 
 ## 开发流程（2026-09-05 换代版）
 
@@ -46,7 +39,7 @@
 - **DIALux 操作知识**：`docs/dialux-kb/DIALux_evo_官方KB_EN/README.md`（203 篇官方 KB 离线包）。
   真机操作遇卡点先查它（菜单名/按钮名/动作前置条件），查不到再动手试；试出来的新路径回写到该目录，
   不要只留在会话里。
-- 门禁命令（解释器用 `D:\dev\anaconda3\python.exe`，本机无 venv）：`python -m pytest tests/ -q`
+- 门禁命令（开发解释器 `D:\dev\anaconda3\python.exe`；光枢打包隔离环境在 `D:\dev\guangshu-packenv`）：`python -m pytest tests/ -q`
   与 `python -m ruff check .`；实测结果见 `KANBAN.md`「门禁实测」。
 - ruff 条数绑定 ruff 版本与 `.gitignore` 忽略面（ruff 默认尊重 .gitignore），任一变化数字就变；
   仓库无 ruff 配置文件。禁止靠加宽 ruff 配置把门禁做绿，改写选项见 `KANBAN.md`「遗留与待决」。
@@ -118,12 +111,9 @@
 
 进度细节与验收证据只在 `KANBAN.md`，本表只给状态词。
 
-## 成本与配置
+## 运行能力与环境事实
 
-- 模型：**deepseek-v4-flash**，配置在 `~/.dsh/settings.yaml` 的 `agent-default-model`。
-- **本会话无图像输入能力**：`settings.yaml` 里三个 provider 的模型全声明 `input: [ text ]`，
-  截图判读靠 UIA 文本 + Windows OCR，不靠视觉模型。要开视觉需在 settings.yaml 里加
-  `input: [ text, image ]` 的模型条目。
+- 有无图像输入以当前会话模型为准；**自动化脚本本身不依赖视觉模型**，截图判读仍以 UIA 文本 + Windows OCR 作为确定性基线。
 - DIALux evo 14.0 的 **9 项 Pro 附加功能 2026-09-08 到期**（`DxImportLuminaire` 等，
   清单见 `KANBAN.md`「家具库 / 灯具库实核」）；**STF 导入 / 基础建模 / 存 `.evo` 不在名单里**，
   主路径不受影响。
