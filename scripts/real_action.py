@@ -342,13 +342,36 @@ def _ch_calc_points(params: Dict[str, Any], emit: Any,
 
 
 def _ch_place_furniture(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
-    from src.executor.uia.furniture import place_furniture
+    from src.executor.uia.furniture import (
+        extract_tier_receipt,
+        place_furniture,
+        place_furniture_batch,
+    )
 
-    furniture = params.get("furniture")
-    if not isinstance(furniture, dict):
-        raise ValueError("缺参数 furniture（IR 家具记录对象，含 id/bbox/height_m）")
     target_pid = int(params.get("target_pid") or 0)
     save = True if params.get("save") is None else bool(params.get("save"))
+
+    items = params.get("items")
+    if items is None and isinstance(params.get("plan"), list):
+        items = params.get("plan")
+    furniture = params.get("furniture")
+
+    if furniture is None and isinstance(items, list):
+        if not items:
+            raise ValueError("参数 items 不能为空（每条为含 id/bbox/height_m 的家具记录对象）")
+        events, summary = place_furniture_batch(
+            items,
+            target_pid=target_pid,
+            save=save,
+            cancel_check=cancel,
+            on_step=emit,
+        )
+        ok = (summary["failed"] == 0 and summary["placed"] == summary["requested"])
+        err = "" if ok else _events_err(events)
+        return ok, summary, err
+
+    if not isinstance(furniture, dict):
+        raise ValueError("缺参数 furniture（IR 家具记录对象，含 id/bbox/height_m）或 items（家具清单）")
     events = place_furniture(
         furniture,
         target_pid=target_pid,
@@ -357,7 +380,17 @@ def _ch_place_furniture(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple
         on_step=emit,
     )
     ok = _ev_ok(events)
-    return ok, {"steps": len(events), "save": save}, "" if ok else _events_err(events)
+    tier_rec = extract_tier_receipt(furniture, events)
+    data = {
+        "steps": len(events),
+        "save": save,
+        "item_id": tier_rec["item_id"],
+        "requested_tier": tier_rec["requested_tier"],
+        "hit_tier": tier_rec["hit_tier"],
+        "fallback_chain": tier_rec["fallback_chain"],
+        "tier_trace": tier_rec["tier_trace"],
+    }
+    return ok, data, "" if ok else _events_err(events)
 
 
 def _ch_ugr(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:

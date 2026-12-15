@@ -37,7 +37,177 @@ _NO_WINDOW = {"creationflags": 0x0800_0000} if os.name == "nt" else {}
 
 DIALUX_EXE = Path(r"D:\dev\DIAL GmbH\DIALux\DIALux_x64.exe")
 SHELL = "power" + "shell"  # split so the literal name is not a command token
-LOG_DIR = Path.home()
+
+
+def _windows_user_profile_dir() -> Optional[Path]:
+    """Query the real Windows user profile directory via Win32 API.
+
+    Unaffected by rewritten ``USERPROFILE`` / ``HOME`` environment variables
+    (e.g. packaged PyInstaller mode redirecting ``USERPROFILE`` to
+    ``AppData\\Local\\Guangshu``). Returns ``None`` on non-Windows or if the
+    Win32 API is unavailable.
+    """
+    if os.name != "nt":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        advapi32 = ctypes.windll.advapi32
+        kernel32 = ctypes.windll.kernel32
+        userenv = ctypes.windll.userenv
+        token = wintypes.HANDLE()
+        if advapi32.OpenProcessToken(
+            kernel32.GetCurrentProcess(), 0x0008, ctypes.byref(token)
+        ):
+            try:
+                size = wintypes.DWORD(260)
+                buf = ctypes.create_unicode_buffer(size.value)
+                if userenv.GetUserProfileDirectoryW(token, buf, ctypes.byref(size)):
+                    val = buf.value.strip()
+                    if val:
+                        return Path(val)
+                elif size.value > 260:
+                    buf = ctypes.create_unicode_buffer(size.value)
+                    if userenv.GetUserProfileDirectoryW(token, buf, ctypes.byref(size)):
+                        val = buf.value.strip()
+                        if val:
+                            return Path(val)
+            finally:
+                kernel32.CloseHandle(token)
+    except Exception:
+        pass
+    try:
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 0x0028, None, 0, buf) == 0:
+            val = buf.value.strip()
+            if val:
+                return Path(val)
+    except Exception:
+        pass
+    return None
+
+
+def _homedrive_homepath_dir() -> Optional[Path]:
+    drive = os.environ.get("HOMEDRIVE", "").strip()
+    rest = os.environ.get("HOMEPATH", "").strip()
+    if not (drive and rest):
+        return None
+    drive_clean = drive.rstrip("\\/")
+    rest_clean = rest.lstrip("\\/")
+    if not rest_clean:
+        return Path(f"{drive_clean}{os.sep}")
+    return Path(f"{drive_clean}{os.sep}{rest_clean}")
+
+
+def _localappdata_profile_dir() -> Optional[Path]:
+    raw = os.environ.get("LOCALAPPDATA", "").strip()
+    if not raw:
+        return None
+    p = Path(raw)
+    if p.name.lower() == "local" and p.parent.name.lower() == "appdata":
+        parent = p.parent.parent
+        if str(parent):
+            return parent
+    return None
+
+
+def candidate_log_dirs() -> list[Path]:
+    """Return ordered candidate directories where DIALux writes ``DIALux_Logfile_<pid>.log``.
+
+    Priority:
+      1. Explicit caller override of module-level ``LOG_DIR`` (if modified after import)
+      2. ``GUANGSHU_REAL_USERPROFILE`` (captured before packaged mode rewrites ``USERPROFILE``)
+      3. ``HOMEDRIVE`` + ``HOMEPATH`` (real Windows logon profile)
+      4. Windows native user profile API (``GetUserProfileDirectoryW`` / ``SHGetFolderPathW``)
+      5. ``LOCALAPPDATA`` grandparent (when pointing to ``<profile>\\AppData\\Local``)
+      6. ``Path.home()`` (fallback)
+      7. Module-level ``LOG_DIR`` (fallback)
+    """
+    raw_cands: list[Path] = []
+    if LOG_DIR != _INITIAL_LOG_DIR:
+        raw_cands.append(Path(LOG_DIR))
+
+    real_prof = os.environ.get("GUANGSHU_REAL_USERPROFILE", "").strip()
+    if real_prof:
+        raw_cands.append(Path(real_prof))
+
+    hd_hp = _homedrive_homepath_dir()
+    if hd_hp is not None:
+        raw_cands.append(hd_hp)
+
+    win_prof = _windows_user_profile_dir()
+    if win_prof is not None:
+        raw_cands.append(win_prof)
+
+    lad_prof = _localappdata_profile_dir()
+    if lad_prof is not None:
+        raw_cands.append(lad_prof)
+
+    try:
+        raw_cands.append(Path.home())
+    except Exception:
+        pass
+
+    raw_cands.append(Path(LOG_DIR))
+
+    out: list[Path] = []
+    seen: set[str] = set()
+    for p in raw_cands:
+        key = os.path.normcase(os.path.normpath(str(p)))
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
+def find_dialux_log(pid: int) -> Optional[Path]:
+    """Locate ``DIALux_Logfile_<pid>.log`` across candidate profile directories."""
+    fname = f"DIALux_Logfile_{pid}.log"
+    for d in candidate_log_dirs():
+        cand = d / fname
+        try:
+            if cand.is_file():
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def read_log_text(path: Path) -> str:
+    """Read a DIALux logfile safely, handling UTF-8 BOM, UTF-16 BOM, and ANSI/GBK quirks."""
+    raw = path.read_bytes()
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        text = raw.decode("utf-16", errors="replace")
+    else:
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError:
+            fallback_enc = "mbcs" if os.name == "nt" else "gbk"
+            try:
+                text = raw.decode(fallback_enc, errors="replace")
+            except LookupError:
+                text = raw.decode("utf-8-sig", errors="replace")
+    return text.lstrip("\ufeff")
+
+
+def _default_log_dir() -> Path:
+    real_prof = os.environ.get("GUANGSHU_REAL_USERPROFILE", "").strip()
+    if real_prof:
+        return Path(real_prof)
+    hd_hp = _homedrive_homepath_dir()
+    if hd_hp is not None:
+        return hd_hp
+    win_prof = _windows_user_profile_dir()
+    if win_prof is not None:
+        return win_prof
+    return Path.home()
+
+
+_INITIAL_LOG_DIR = _default_log_dir()
+LOG_DIR = _INITIAL_LOG_DIR
 
 SPAWN_PS = r"""
 param([string]$Exe, [string]$Arg)
@@ -224,7 +394,13 @@ def wait_for_frame(pid: int, workdir: Path, timeout_s: int = 120) -> str:
     return last or "timeout"
 
 
-def wait_project_loaded(pid: int, timeout_s: int = 180, *, expect_project: bool = True) -> bool:
+def wait_project_loaded(
+    pid: int,
+    timeout_s: float = 180,
+    *,
+    expect_project: bool = True,
+    settle_s: Optional[float] = None,
+) -> bool:
     """Wait until the project (or empty start page) has finished loading, not merely a window exists.
 
     The frame shows up ~12 s after launch, but a multi-megabyte project keeps
@@ -233,26 +409,35 @@ def wait_project_loaded(pid: int, timeout_s: int = 180, *, expect_project: bool 
     'button missing' rather than 'not ready'. 'Update check beendet' is only
     written once startup is fully complete, so it is the honest signal.
     """
-    log = LOG_DIR / f"DIALux_Logfile_{pid}.log"
     deadline = time.time() + timeout_s
     while time.time() < deadline:
         if pid not in dialux_pids():
             return False
-        if log.exists():
-            txt = log.read_text(encoding="utf-8", errors="replace")
+        log = find_dialux_log(pid)
+        if log is not None:
+            try:
+                txt = read_log_text(log)
+            except OSError:
+                txt = ""
             if expect_project:
                 if "Project: Loaded" in txt and "Update check beendet" in txt:
-                    time.sleep(4)
+                    wait = 4.0 if settle_s is None else float(settle_s)
+                    if wait > 0:
+                        time.sleep(wait)
                     return True
             else:
                 if "Update check beendet" in txt:
-                    time.sleep(3)
+                    wait = 3.0 if settle_s is None else float(settle_s)
+                    if wait > 0:
+                        time.sleep(wait)
                     return True
-        time.sleep(2)
+        rem = deadline - time.time()
+        if rem > 0:
+            time.sleep(min(2.0, rem))
     return False
 
 
-def calculate(pid: int, workdir: Path, timeout_s: int = 300) -> dict:
+def calculate(pid: int, workdir: Path, timeout_s: float = 300) -> dict:
     """Click Calculate, wait for the run to finish, read the numbers back."""
     click = _write(workdir / "ps", "click_calc.ps1", CLICK_PS)
     read = _write(workdir / "ps", "read_result.ps1", READ_PS)
@@ -266,22 +451,27 @@ def calculate(pid: int, workdir: Path, timeout_s: int = 300) -> dict:
         return res
 
     # wait for completion: log line is the authoritative signal
-    log = LOG_DIR / f"DIALux_Logfile_{pid}.log"
     deadline = time.time() + timeout_s
     completed = False
     while time.time() < deadline:
         if pid not in dialux_pids():
             res["verdict"] = "CRASHED"
-            res["log"] = _tail(log, 12)
+            res["log"] = _tail(find_dialux_log(pid), 12)
             return res
-        if log.exists():
-            txt = log.read_text(encoding="utf-8", errors="replace")
+        log = find_dialux_log(pid)
+        if log is not None:
+            try:
+                txt = read_log_text(log)
+            except OSError:
+                txt = ""
             if "Total duration was" in txt:
                 completed = True
                 m = re.search(r"Total duration was ([0-9.]+)s", txt)
                 res["duration_s"] = float(m.group(1)) if m else None
                 break
-        time.sleep(2)
+        rem = deadline - time.time()
+        if rem > 0:
+            time.sleep(min(2.0, rem))
 
     _, read_out = _run(read, ["-TargetPid", str(pid)], timeout=90)
     res["readout"] = read_out
@@ -290,10 +480,13 @@ def calculate(pid: int, workdir: Path, timeout_s: int = 300) -> dict:
     return res
 
 
-def _tail(p: Path, n: int) -> str:
-    if not p.exists():
+def _tail(p: Optional[Path], n: int) -> str:
+    if p is None or not p.exists():
         return "(no log)"
-    return "\n".join(p.read_text(encoding="utf-8", errors="replace").splitlines()[-n:])
+    try:
+        return "\n".join(read_log_text(p).splitlines()[-n:])
+    except OSError:
+        return "(no log)"
 
 
 def main() -> int:

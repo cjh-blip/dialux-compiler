@@ -3,6 +3,21 @@
 > 版本号以 `CHANGELOG.md` 顶部为准；只有合入 `main` 时才对外发版。
 > 口径：PATCH 只修 bug，MINOR 加能力（旧产物照读），MAJOR 断兼容。
 
+## v0.13.0 — 2026-12-15
+
+### 修复
+
+- **打包模式 70% 假超时修复（`scripts/clean_launch.py`、`tests/test_clean_launch_log_discovery.py`）**：
+  - 修复独立打包版改写 `USERPROFILE`/`HOME` 为 `AppData\Local\Guangshu` 后，`Path.home()` 找不到 WMI 启动的 DIALux 在真实用户目录生成的 `DIALux_Logfile_<pid>.log` 导致 180s 假超时的问题；
+  - 新增 `candidate_log_dirs()` / `find_dialux_log()` / `read_log_text()`，按 `GUANGSHU_REAL_USERPROFILE` → `HOMEDRIVE`+`HOMEPATH` → Windows 原生用户目录 API（`GetUserProfileDirectoryW` / `SHGetFolderPathW`）→ `LOCALAPPDATA` 上级 → `Path.home()` 顺序查找，并兼容 UTF-8 BOM、UTF-16 BOM 与 ANSI/GBK 日志解码。
+
+### 新增与兼容增强
+
+- **3D 家具 UIA 三级降级通道：B 内置库优先 → A `.3ds` 导入 → Cuboid 兜底（`src/executor/uia/furniture.ps1`、`src/executor/uia/furniture.py`、`scripts/real_action.py`、`tests/test_furniture_3tier_uia.py`）**：
+  - `furniture.ps1` 保持严格纯 ASCII（`0` 非 ASCII 字节，PS 5.1 语法 0 错），用 Unicode 码点与 UTF-8 Base64 构造中文控件标签与参数；实装实测 B 链（`FurnitureCatalog` → `更多物件` → 分类 `_lbl` → `PART_TextBox` → `_listSelection` → `套用` → `aid_DrawPoint` → 坐标/旋转/尺寸写入 + `Set-FieldWithKick` 焦点踢出复读校验）与 A 链（`FurnitureImport` / 目录 `导入` → Win11 `#32770` 文件对话框 → 异常清窗），保留 `-TargetPid` 最大顶层窗定位与 `-NoSave` 末件保存；
+  - `furniture.py` 与 `real_action.py::_ch_place_furniture()` 支持 `3tier-v1` 方案透传与运行时 `B → A → Cuboid` 自动降级（兼容旧版纯 IR 记录），按件回传 `requested_tier` / `hit_tier` / `tier_trace` 与批量 `by_tier` 汇总；
+  - 实测 `pytest tests/ -q` `583 passed, 3 skipped`，`ruff check .` 0 errors（2026-12-15）。
+
 ## v0.12.0 — 2026-12-15
 
 ### 新增与兼容增强
