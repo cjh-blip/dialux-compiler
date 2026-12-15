@@ -3,7 +3,12 @@
 > 版本号以 `CHANGELOG.md` 顶部为准；只有合入 `main` 时才对外发版。
 > 口径：PATCH 只修 bug，MINOR 加能力（旧产物照读），MAJOR 断兼容。
 
-## v0.11.0 — 2026-12-14
+## v0.11.1 — 2026-12-15
+
+### 修复
+
+- **打包版 `win32gui` 缺失防护**：`src/executor/uia/driver.py::cancel_file_dialogs()` 改用 `try/except ImportError` 降级跳过（与 `blocking_dialogs()` 同口径），修复独立 exe 环境缺 `pywin32` 时真机换型/导入 0.3 秒崩溃的问题。
+- **空白启动 DIALux 通道**：`scripts/clean_launch.py` 与 `scripts/real_action.py::_ch_launch_dialux()` 支持空 `evo` 参数启动空白 DIALux 主页（等待 `Update check beendet`），并在 `clean_launch.py` 子进程调用补齐 `CREATE_NO_WINDOW`。
 
 与 `optiflow-app v0.11.0`、`optiflow v0.11.0` 同批完成两轮真机闭环验收。
 

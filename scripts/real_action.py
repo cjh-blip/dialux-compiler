@@ -419,18 +419,18 @@ def _ch_export_report(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[b
 
 
 def _ch_launch_dialux(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
-    """启动 DIALux（可选打开工程），等到主窗口和工程都就绪。
+    """启动 DIALux（可选打开工程），等到主窗口和工程/主页都就绪。
 
     为什么把它做成一个通道，而不是让界面自己 subprocess：启动必须走 WMI
     （``clean_launch``），Popen 会被宿主沙箱注入 tsbx.dll，计算进程直接 fail-fast
     （根因见 docs/rootcause_sandbox_dll_20261126.md）。界面层没有这条约束，
     也不该有。
     """
-    evo = params.get("evo")
-    if not evo:
-        return False, {}, "缺参数 evo（.evo 绝对路径）：落灯和计算都要有一个已打开的工程"
-    if not Path(str(evo)).is_file():
-        return False, {}, f"工程文件不存在：{evo}"
+    import tempfile
+
+    evo_raw = str(params.get("evo") or "").strip()
+    if evo_raw and not Path(evo_raw).is_file():
+        return False, {}, f"工程文件不存在：{evo_raw}"
 
     import sys as _sys
 
@@ -440,30 +440,47 @@ def _ch_launch_dialux(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[b
     from clean_launch import launch, wait_for_frame, wait_project_loaded
     from src.executor.uia.driver import StepEvent
 
-    work = params.get("work") or str(Path(str(evo)).parent)
+    if evo_raw:
+        work = params.get("work") or str(Path(evo_raw).parent)
+    else:
+        work = params.get("work") or str(Path(tempfile.gettempdir()) / "guangshu_clean_launch")
     if cancel():
         return False, {}, "已取消（还没启动）"
 
-    emit(StepEvent(name="dlx-launch", title="启动 DIALux", ok=True,
-                   detail="打开 " + Path(str(evo)).name, progress=10.0))
-    pid = int(launch(Path(str(evo)), Path(str(work))))
+    if evo_raw:
+        emit(StepEvent(name="dlx-launch", title="启动 DIALux", ok=True,
+                       detail="打开 " + Path(evo_raw).name, progress=10.0))
+        pid = int(launch(Path(evo_raw), Path(str(work))))
+    else:
+        emit(StepEvent(name="dlx-launch", title="启动 DIALux", ok=True,
+                       detail="启动空白 DIALux（稍后由图纸 STF 自动建新工程）", progress=10.0))
+        pid = int(launch(None, Path(str(work))))
     emit(StepEvent(name="dlx-pid", title="进程已起", ok=True,
                    detail=f"pid={pid}", progress=40.0))
 
-    frame = wait_for_frame(pid, Path(work))
+    frame = wait_for_frame(pid, Path(str(work)))
     emit(StepEvent(name="dlx-frame", title="主窗口出现", ok=bool(frame),
                    detail=frame or "等不到窗口", progress=70.0))
     if not frame:
         return False, {"pid": pid}, "DIALux 起来了但没有窗口"
 
-    loaded = wait_project_loaded(pid)
-    emit(StepEvent(name="dlx-loaded", title="工程加载完成", ok=bool(loaded),
-                   detail="Project: Loaded" if loaded else "等不到 Project: Loaded",
+    loaded = wait_project_loaded(pid, expect_project=bool(evo_raw))
+    if evo_raw:
+        emit(StepEvent(name="dlx-loaded", title="工程加载完成", ok=bool(loaded),
+                       detail="Project: Loaded" if loaded else "等不到 Project: Loaded",
+                       progress=95.0))
+        if not loaded:
+            return False, {"pid": pid, "frame": frame}, \
+                "窗口起来了，但工程没有加载完成（大工程要更久；先别落灯）"
+        return True, {"pid": pid, "frame": frame, "evo": evo_raw}, ""
+
+    emit(StepEvent(name="dlx-loaded", title="主界面就绪", ok=bool(loaded),
+                   detail="Update check beendet" if loaded else "等不到主界面就绪信号",
                    progress=95.0))
     if not loaded:
         return False, {"pid": pid, "frame": frame}, \
-            "窗口起来了，但工程没有加载完成（大工程要更久；先别落灯）"
-    return True, {"pid": pid, "frame": frame, "evo": str(evo) if evo else None}, ""
+            "窗口起来了，但 DIALux 主界面尚未完成初始化（稍后再试）"
+    return True, {"pid": pid, "frame": frame, "evo": None, "mode": "empty"}, ""
 
 
 def _ch_calculate(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:

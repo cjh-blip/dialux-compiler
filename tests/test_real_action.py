@@ -144,17 +144,41 @@ def test_all_channels_accept_on_step() -> None:
         assert "cancel_check" in inspect.signature(fn).parameters, fn.__name__
 
 
-def test_launch_dialux_requires_evo() -> None:
-    """没给 .evo 要当场说清，而不是去起一个不知道开什么的 DIALux。
+def test_launch_dialux_allows_empty_evo(monkeypatch, tmp_path) -> None:
+    """没给 .evo 时走空白启动路径（稍后由 STF 导入自动新建工程）。"""
+    import types
+    import sys
 
-    参数校验必须排在 clean_launch / driver 导入之前：导入要拉 UIA 和 WMI，
-    为一个空参数付这个代价不值，报错也会被导入噪声淹没。
-    """
+    seen: dict = {}
+    fake_cl = types.ModuleType("clean_launch")
+
+    def _fake_launch(evo, workdir, **_kw):
+        seen["evo"] = evo
+        seen["workdir"] = workdir
+        return 4321
+
+    def _fake_frame(pid, workdir, **_kw):
+        seen["frame_pid"] = pid
+        return "FRAME=1280x720;NAME=DIALux evo"
+
+    def _fake_loaded(pid, *, expect_project=True, **_kw):
+        seen["expect_project"] = expect_project
+        return True
+
+    fake_cl.launch = _fake_launch
+    fake_cl.wait_for_frame = _fake_frame
+    fake_cl.wait_project_loaded = _fake_loaded
+    monkeypatch.setitem(sys.modules, "clean_launch", fake_cl)
+
     ra = _load()
-    ok, data, err = ra._ch_launch_dialux({}, lambda e: None, lambda: False)
-    assert ok is False
-    assert data == {}
-    assert "evo" in err
+    ok, data, err = ra._ch_launch_dialux({"work": str(tmp_path)}, lambda e: None, lambda: False)
+    assert ok is True, err
+    assert err == ""
+    assert seen["evo"] is None
+    assert seen["expect_project"] is False
+    assert data["pid"] == 4321
+    assert data["evo"] is None
+    assert data["mode"] == "empty"
 
 
 def test_launch_dialux_rejects_missing_file(tmp_path) -> None:
@@ -163,3 +187,12 @@ def test_launch_dialux_rejects_missing_file(tmp_path) -> None:
         {"evo": str(tmp_path / "没有这个工程.evo")}, lambda e: None, lambda: False)
     assert ok is False
     assert "不存在" in err
+
+
+def test_cancel_file_dialogs_skips_when_win32gui_missing(monkeypatch) -> None:
+    """打包环境不含 pywin32 时，cancel_file_dialogs 必须降级返回 0 而不是炸 ModuleNotFoundError。"""
+    import sys
+    from src.executor.uia.driver import cancel_file_dialogs
+
+    monkeypatch.setitem(sys.modules, "win32gui", None)
+    assert cancel_file_dialogs() == 0

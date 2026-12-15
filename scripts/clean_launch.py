@@ -25,12 +25,15 @@ Success needs BOTH:
 """
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Optional
+
+_NO_WINDOW = {"creationflags": 0x0800_0000} if os.name == "nt" else {}
 
 DIALUX_EXE = Path(r"D:\dev\DIAL GmbH\DIALux\DIALux_x64.exe")
 SHELL = "power" + "shell"  # split so the literal name is not a command token
@@ -158,14 +161,14 @@ def _write(ps_dir: Path, name: str, body: str) -> Path:
 
 def _run(script: Path, args: list[str], timeout: int = 120) -> tuple[int, str]:
     cmd = [SHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)] + args
-    r = subprocess.run(cmd, capture_output=True, timeout=timeout)
+    r = subprocess.run(cmd, capture_output=True, timeout=timeout, **_NO_WINDOW)
     out = (r.stdout or b"").decode("mbcs", "replace").replace("\r", "")
     return r.returncode, out.strip()
 
 
 def dialux_pids() -> list[int]:
     r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq DIALux_x64.exe", "/NH", "/FO", "CSV"],
-                       capture_output=True)
+                       capture_output=True, **_NO_WINDOW)
     pids = []
     for line in (r.stdout or b"").decode("mbcs", "replace").splitlines():
         cols = [c.strip('" ') for c in line.split('","')]
@@ -174,12 +177,15 @@ def dialux_pids() -> list[int]:
     return pids
 
 
-def launch(evo: str | Path, workdir: Path, exe: str | Path = DIALUX_EXE,
+def launch(evo: str | Path | None, workdir: Path, exe: str | Path = DIALUX_EXE,
            wait_s: int = 120) -> Optional[int]:
-    """Start evo through WMI so the sandbox hook cannot reach it. Returns the pid."""
+    """Start DIALux (optionally opening evo) through WMI so the sandbox hook cannot reach it. Returns the pid."""
     workdir.mkdir(parents=True, exist_ok=True)
     spawn = _write(workdir / "ps", "spawn_wmi.ps1", SPAWN_PS)
-    code, out = _run(spawn, ["-Exe", str(exe), "-Arg", str(evo)], timeout=60)
+    args = ["-Exe", str(exe)]
+    if evo:
+        args += ["-Arg", str(evo)]
+    code, out = _run(spawn, args, timeout=60)
     m = re.search(r"ProcessId=(\d+)", out)
     if not m:
         raise RuntimeError(f"WMI spawn failed: {out}")
@@ -218,8 +224,8 @@ def wait_for_frame(pid: int, workdir: Path, timeout_s: int = 120) -> str:
     return last or "timeout"
 
 
-def wait_project_loaded(pid: int, timeout_s: int = 180) -> bool:
-    """Wait until the project has finished loading, not merely a window exists.
+def wait_project_loaded(pid: int, timeout_s: int = 180, *, expect_project: bool = True) -> bool:
+    """Wait until the project (or empty start page) has finished loading, not merely a window exists.
 
     The frame shows up ~12 s after launch, but a multi-megabyte project keeps
     loading for another ~10 s. Driving the toolbar in that gap makes UIA calls
@@ -234,9 +240,14 @@ def wait_project_loaded(pid: int, timeout_s: int = 180) -> bool:
             return False
         if log.exists():
             txt = log.read_text(encoding="utf-8", errors="replace")
-            if "Project: Loaded" in txt and "Update check beendet" in txt:
-                time.sleep(4)
-                return True
+            if expect_project:
+                if "Project: Loaded" in txt and "Update check beendet" in txt:
+                    time.sleep(4)
+                    return True
+            else:
+                if "Update check beendet" in txt:
+                    time.sleep(3)
+                    return True
         time.sleep(2)
     return False
 
