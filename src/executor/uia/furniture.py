@@ -26,6 +26,8 @@ def place_furniture(
     furniture: dict,
     *,
     process_name: str = "DIALux_x64",
+    target_pid: int = 0,
+    save: bool = True,
     timeout_s: int = 180,
     cancel_check: Optional[callable] = None,
     on_step: Optional[callable] = None,
@@ -47,6 +49,10 @@ def place_furniture(
         "-BaseZ", "0",
         "-ProcessName", process_name,
     ]
+    if target_pid:
+        cmd += ["-TargetPid", str(int(target_pid))]
+    if not save:
+        cmd += ["-NoSave"]
     try:
         proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

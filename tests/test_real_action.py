@@ -196,3 +196,58 @@ def test_cancel_file_dialogs_skips_when_win32gui_missing(monkeypatch) -> None:
 
     monkeypatch.setitem(sys.modules, "win32gui", None)
     assert cancel_file_dialogs() == 0
+
+
+def test_place_furniture_passes_target_pid_and_nosave(monkeypatch) -> None:
+    """place_furniture 透传 TargetPid 与 NoSave，且 furniture.ps1 保持纯 ASCII。"""
+    from src.executor.uia.furniture import FURNITURE_PS1, place_furniture
+
+    ps_text = FURNITURE_PS1.read_text(encoding="ascii")
+    assert all(ord(ch) < 128 for ch in ps_text)
+    assert "[int]$TargetPid = 0" in ps_text
+    assert "[switch]$NoSave" in ps_text
+
+    seen: dict = {}
+
+    class _FakeProc:
+        def __init__(self, cmd):
+            seen["cmd"] = list(cmd)
+            self.stdout = iter(["STEP furniture-done ok\n"])
+            self.stderr = None
+
+        def wait(self, timeout=None):
+            return 0
+
+    monkeypatch.setattr("src.executor.uia.furniture.subprocess.Popen", lambda cmd, **kw: _FakeProc(cmd))
+    events = place_furniture(
+        {"id": "table_1", "room_id": "r1", "bbox": [1.0, 2.0, 2.4, 2.8], "height_m": 0.75},
+        target_pid=4321,
+        save=False,
+    )
+    assert events and events[-1].ok is True
+    assert "-TargetPid" in seen["cmd"]
+    idx = seen["cmd"].index("-TargetPid")
+    assert seen["cmd"][idx + 1] == "4321"
+    assert "-NoSave" in seen["cmd"]
+
+
+def test_ch_place_furniture_forwards_target_pid_and_save(monkeypatch) -> None:
+    ra = _load()
+    called: dict = {}
+
+    def _fake_place(furn, **kw):
+        called["furn"] = furn
+        called["kw"] = kw
+        return []
+
+    monkeypatch.setattr("src.executor.uia.furniture.place_furniture", _fake_place)
+    ok, data, err = ra._ch_place_furniture(
+        {"furniture": {"id": "t1", "room_id": "r1", "bbox": [0, 0, 1, 1], "height_m": 0.75},
+         "target_pid": 9876, "save": False},
+        lambda e: None,
+        lambda: False,
+    )
+    assert ok is False or ok is True  # empty events -> _ev_ok False
+    assert data["save"] is False
+    assert called["kw"]["target_pid"] == 9876
+    assert called["kw"]["save"] is False

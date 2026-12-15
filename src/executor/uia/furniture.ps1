@@ -8,6 +8,8 @@ param(
     [Parameter(Mandatory = $true)][double]$CenterY,
     [Parameter(Mandatory = $true)][double]$BaseZ,
     [string]$ProcessName = 'DIALux_x64',
+    [int]$TargetPid = 0,
+    [switch]$NoSave,
     [int]$TimeoutMs = 8000
 )
 $ErrorActionPreference = 'Continue'
@@ -60,17 +62,38 @@ function ClickPoint([int]$x, [int]$y) {
     [FU.U]::mouse_event(0x0004, 0, 0, 0, [UIntPtr]::Zero)
 }
 
-$proc = Get-Process -Name $ProcessName -ErrorAction SilentlyContinue |
-        Where-Object { $_.MainWindowHandle -ne 0 } |
-        Sort-Object StartTime -Descending | Select-Object -First 1
+$proc = $null
+if ($TargetPid -gt 0) {
+    $proc = Get-Process -Id $TargetPid -ErrorAction SilentlyContinue
+    if ($proc -eq $null) { $TargetPid = 0 }
+}
+if ($TargetPid -eq 0) {
+    $cands = @(Get-Process -Name $ProcessName -ErrorAction SilentlyContinue | Sort-Object StartTime -Descending)
+    $proc = $cands | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+    if ($proc -eq $null -and $cands.Count -gt 0) {
+        $proc = $cands | Select-Object -First 1
+    }
+}
 if ($proc -eq $null) { Fail 'furniture-tool' 'no-window-process' }
 $root = [System.Windows.Automation.AutomationElement]::RootElement
 $pc = New-Object System.Windows.Automation.PropertyCondition(
     [System.Windows.Automation.AutomationElement]::ProcessIdProperty, $proc.Id)
-$main = $root.FindFirst([System.Windows.Automation.TreeScope]::Children, $pc)
+$main = $null
+$mainArea = 0
+$kids = $root.FindAll([System.Windows.Automation.TreeScope]::Children, $pc)
+for ($ki = 0; $ki -lt $kids.Count; $ki++) {
+    $ke = $kids.Item($ki)
+    try {
+        $kr = $ke.Current.BoundingRectangle
+        $ka = [double]$kr.Width * [double]$kr.Height
+        if ($ka -gt $mainArea) { $mainArea = $ka; $main = $ke }
+    } catch { }
+}
 if ($main -eq $null) { Fail 'furniture-tool' 'main-window-not-found' }
 
-$hMain = [IntPtr]$proc.MainWindowHandle
+$hMain = [IntPtr]::Zero
+try { $hMain = [IntPtr]$main.Current.NativeWindowHandle } catch { }
+if ($hMain -eq [IntPtr]::Zero) { $hMain = [IntPtr]$proc.MainWindowHandle }
 $hFg = [FU.U]::GetForegroundWindow()
 $tidFg = 0
 if ($hFg -ne [IntPtr]::Zero) { [void][FU.U]::GetWindowThreadProcessId($hFg, [ref]$tidFg) }
@@ -163,6 +186,11 @@ if ($nameEl -ne $null) {
 $objectName = ById 'ArrangementObjectName' 1000
 if ($objectName -ne $null) {
     try { SetValue $objectName $Name } catch { }
+}
+if ($NoSave) {
+    Emit 'furniture-save' 'ok' 'skip=no-save'
+    Emit 'furniture-done' 'ok'
+    exit 0
 }
 $save = ById 'Save' 2000
 if ($save -eq $null) { Fail 'furniture-save' 'save-button-missing' }

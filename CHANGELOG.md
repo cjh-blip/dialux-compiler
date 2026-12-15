@@ -3,6 +3,14 @@
 > 版本号以 `CHANGELOG.md` 顶部为准；只有合入 `main` 时才对外发版。
 > 口径：PATCH 只修 bug，MINOR 加能力（旧产物照读），MAJOR 断兼容。
 
+## v0.12.0 — 2026-12-15
+
+### 新增与兼容增强
+
+- **家具驱动兼容 WMI 主窗定位与批量延迟保存（`src/executor/uia/furniture.ps1`、`furniture.py`、`scripts/real_action.py`）**：
+  - `furniture.ps1` 新增 `-TargetPid` 与 `-NoSave` 参数，对齐 `luminaire.ps1` 的最大顶层元素主窗定位策略（兼容 WMI 启动后 `MainWindowHandle=0` 的场景），并支持批量摆放家具时仅末件保存工程；
+  - `place_furniture()` 与 `_ch_place_furniture()` 透传 `target_pid` 与 `save`，并增补 ASCII 纯净性与参数转发单测。
+
 ## v0.11.1 — 2026-12-15
 
 ### 修复

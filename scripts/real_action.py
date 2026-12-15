@@ -347,9 +347,17 @@ def _ch_place_furniture(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple
     furniture = params.get("furniture")
     if not isinstance(furniture, dict):
         raise ValueError("缺参数 furniture（IR 家具记录对象，含 id/bbox/height_m）")
-    events = place_furniture(furniture, cancel_check=cancel, on_step=emit)
+    target_pid = int(params.get("target_pid") or 0)
+    save = True if params.get("save") is None else bool(params.get("save"))
+    events = place_furniture(
+        furniture,
+        target_pid=target_pid,
+        save=save,
+        cancel_check=cancel,
+        on_step=emit,
+    )
     ok = _ev_ok(events)
-    return ok, {"steps": len(events)}, "" if ok else _events_err(events)
+    return ok, {"steps": len(events), "save": save}, "" if ok else _events_err(events)
 
 
 def _ch_ugr(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:
