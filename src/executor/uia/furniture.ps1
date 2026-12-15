@@ -387,12 +387,10 @@ function Place-ActiveObject([string]$tierTag, [switch]$WriteSize) {
         Fail 'furniture-position' ('position-controls-missing-after-point tier=' + $tierTag)
     }
 
-    $okX = Set-FieldWithKick 'PositionVectorControl_X' (Fmt $CenterX) 'PositionVectorControl_Y'
-    $okY = Set-FieldWithKick 'PositionVectorControl_Y' (Fmt $CenterY) 'PositionVectorControl_Z'
-    $okZ = Set-FieldWithKick 'PositionVectorControl_Z' (Fmt $BaseZ) 'PositionVectorControl_X'
-    if (-not ($okX -and $okY -and $okZ)) {
-        $diagSuffix = if ([string]::IsNullOrEmpty($script:LastFieldDiag)) { '' } else { ' ' + $script:LastFieldDiag }
-        Fail 'furniture-position' ('position-set-unconfirmed tier=' + $tierTag + $diagSuffix)
+    if ($WriteSize) {
+        if ($SizeX -gt 0.0) { [void](Set-FieldWithKick 'SizeVectorControl_X' (Fmt $SizeX) 'SizeVectorControl_Y') }
+        if ($SizeY -gt 0.0) { [void](Set-FieldWithKick 'SizeVectorControl_Y' (Fmt $SizeY) 'SizeVectorControl_Z') }
+        if ($SizeZ -gt 0.0) { [void](Set-FieldWithKick 'SizeVectorControl_Z' (Fmt $SizeZ) 'SizeVectorControl_X') }
     }
 
     if ($tierTag -ne 'Cuboid' -or [math]::Abs($RotationZ) -gt 0.001) {
@@ -402,10 +400,12 @@ function Place-ActiveObject([string]$tierTag, [switch]$WriteSize) {
         }
     }
 
-    if ($WriteSize) {
-        if ($SizeX -gt 0.0) { [void](Set-FieldWithKick 'SizeVectorControl_X' (Fmt $SizeX) 'SizeVectorControl_Y') }
-        if ($SizeY -gt 0.0) { [void](Set-FieldWithKick 'SizeVectorControl_Y' (Fmt $SizeY) 'SizeVectorControl_Z') }
-        if ($SizeZ -gt 0.0) { [void](Set-FieldWithKick 'SizeVectorControl_Z' (Fmt $SizeZ) 'SizeVectorControl_X') }
+    $okX = Set-FieldWithKick 'PositionVectorControl_X' (Fmt $CenterX) 'PositionVectorControl_Y'
+    $okY = Set-FieldWithKick 'PositionVectorControl_Y' (Fmt $CenterY) 'PositionVectorControl_Z'
+    $okZ = Set-FieldWithKick 'PositionVectorControl_Z' (Fmt $BaseZ) 'PositionVectorControl_X'
+    if (-not ($okX -and $okY -and $okZ)) {
+        $diagSuffix = if ([string]::IsNullOrEmpty($script:LastFieldDiag)) { '' } else { ' ' + $script:LastFieldDiag }
+        Fail 'furniture-position' ('position-set-unconfirmed tier=' + $tierTag + $diagSuffix)
     }
 
     Emit 'furniture-position' 'ok' ('tier=' + $tierTag + ' rot=' + (Fmt $RotationZ))

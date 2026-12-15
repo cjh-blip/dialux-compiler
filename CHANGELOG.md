@@ -3,6 +3,15 @@
 > 版本号以 `CHANGELOG.md` 顶部为准；只有合入 `main` 时才对外发版。
 > 口径：PATCH 只修 bug，MINOR 加能力（旧产物照读），MAJOR 断兼容。
 
+## v0.13.2 — 2026-12-15
+
+### 修复
+
+- **3D 家具质心偏移原点、写入顺序与 Cuboid 旋转角隔离（`src/executor/uia/furniture.py`、`src/executor/uia/furniture.ps1`、`tests/test_furniture_3tier_uia.py`）**：
+  - `build_furniture_command()` 在 Tier B 优先透传质心偏移补偿原点 `placement_pos_m`；Cuboid 回退保持使用 `center_m` 且仅消费原始 `rotation`（不继承 Tier B 目录匹配旋转角）；
+  - `furniture.ps1` `Place-ActiveObject` 改为按 `SizeVectorControl` → `RotationVectorControl_Z` → `PositionVectorControl` 顺序写入，避免偏心原型缩放/旋转后位置发生 UI 漂移；
+  - 增补 `build_furniture_command` 原点/旋转隔离及写入顺序单测。
+
 ## v0.13.1 — 2026-12-15
 
 ### 修复

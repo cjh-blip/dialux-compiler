@@ -139,18 +139,24 @@ def build_furniture_command(
     length = bbox[3] - bbox[1]
     height = float(furniture["height_m"])
 
-    center = furniture.get("center_m")
-    if isinstance(center, (list, tuple)) and len(center) == 3:
-        cx, cy, base_z = float(center[0]), float(center[1]), float(center[2])
+    pos = furniture.get("placement_pos_m") if norm_tier == "B" else None
+    if not (isinstance(pos, (list, tuple)) and len(pos) == 3):
+        pos = furniture.get("center_m")
+    if isinstance(pos, (list, tuple)) and len(pos) == 3:
+        cx, cy, base_z = float(pos[0]), float(pos[1]), float(pos[2])
     else:
         cx = (bbox[0] + bbox[2]) / 2.0
         cy = (bbox[1] + bbox[3]) / 2.0
         base_z = float(furniture.get("base_z") or 0.0)
 
-    rot_raw = furniture.get("rotation_z_deg")
-    if rot_raw is None:
-        rot_raw = furniture.get("rotation", 0.0)
-    rot_z = float(rot_raw or 0.0)
+    if norm_tier == "Cuboid":
+        # Cuboid -Width/-Length 已按世界 X/Y 轴对齐且质心居中，不能继承 Tier B 的目录匹配旋转角
+        rot_z = float(furniture.get("rotation") or 0.0)
+    else:
+        rot_raw = furniture.get("rotation_z_deg")
+        if rot_raw is None:
+            rot_raw = furniture.get("rotation", 0.0)
+        rot_z = float(rot_raw or 0.0)
 
     target_dims = furniture.get("target_dims_m")
     has_target_dims = (

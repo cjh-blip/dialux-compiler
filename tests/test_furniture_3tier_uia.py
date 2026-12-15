@@ -450,3 +450,27 @@ def test_real_action_place_furniture_failure_includes_fallback_trace(monkeypatch
     assert "A:import-file-dialog-stuck" in err
     assert "Cuboid:cuboid-dimension-set-failed" in err
     assert len(data["tier_trace"]) == 3
+
+
+def test_build_furniture_command_placement_pos_and_cuboid_rotation_isolation():
+    """Tier B 优先使用 placement_pos_m；Cuboid 始终用 center_m 且不继承 Tier B 朝向角，ps1 按 Size->Rot->Pos 写入。"""
+    item = _sample_3tier_item("CAB-1", tier="B", fallback_chain=["B", "Cuboid"])
+    item["center_m"] = [11.675, 4.78, 0.0]
+    item["placement_pos_m"] = [11.9, 5.28, 0.0]
+    item["rotation_z_deg"] = 270.0
+
+    cmd_b = build_furniture_command(item, tier="B", target_pid=1)
+    assert _flag_value(cmd_b, "-CenterX") == "11.9"
+    assert _flag_value(cmd_b, "-CenterY") == "5.28"
+    assert _flag_value(cmd_b, "-RotationZ") == "270.0"
+
+    cmd_c = build_furniture_command(item, tier="Cuboid", target_pid=1)
+    assert _flag_value(cmd_c, "-CenterX") == "11.675"
+    assert _flag_value(cmd_c, "-CenterY") == "4.78"
+    assert "-RotationZ" not in cmd_c
+
+    ps_src = FURNITURE_PS1.read_text(encoding="ascii")
+    idx_size = ps_src.index("SizeVectorControl_X")
+    idx_rot = ps_src.index("RotationVectorControl_Z")
+    idx_pos = ps_src.index("Set-FieldWithKick 'PositionVectorControl_X'")
+    assert idx_size < idx_rot < idx_pos
