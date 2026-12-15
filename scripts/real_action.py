@@ -390,7 +390,17 @@ def _ch_place_furniture(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple
         "fallback_chain": tier_rec["fallback_chain"],
         "tier_trace": tier_rec["tier_trace"],
     }
-    return ok, data, "" if ok else _events_err(events)
+    err = ""
+    if not ok:
+        err = _events_err(events)
+        trace = tier_rec.get("tier_trace") or []
+        if len(trace) > 1:
+            trace_str = " -> ".join(
+                f"{t.get('tier', '?')}:{t.get('detail') or ('ok' if t.get('ok') else 'failed')}"
+                for t in trace
+            )
+            err = f"{err}（降级轨迹：{trace_str}）"
+    return ok, data, err
 
 
 def _ch_ugr(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool, Dict[str, Any], str]:

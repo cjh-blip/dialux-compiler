@@ -29,6 +29,7 @@ Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
 
 $script:Inv = [System.Globalization.CultureInfo]::InvariantCulture
+$script:LastFieldDiag = ''
 
 if (-not ([System.Management.Automation.PSTypeName]'FU.U').Type) {
 Add-Type @"
@@ -119,8 +120,10 @@ function Fmt([double]$v) {
 }
 function CleanNumStr([string]$s) {
     if ([string]::IsNullOrEmpty($s)) { return '' }
-    $t = $s.Trim().Replace([char]0x2212, '-').Replace([char]0x00B0, '')
-    $t = $t -replace '\s*m$', ''
+    $t = $s.Trim()
+    $t = $t.Replace([string][char]0x2212, '-')
+    $t = $t.Replace([string][char]0x00B0, '')
+    $t = $t -replace '\s*(m|deg)$', ''
     return $t.Trim()
 }
 function SameNum([string]$a, [string]$b, [switch]$Angle) {
@@ -204,12 +207,17 @@ function SetFgEl([object]$el) {
 # Measured commit-jitter guard: after ValuePattern.SetValue, kick focus to a
 # sibling control so WPF commits the numeric value, then re-read and verify.
 function Set-FieldWithKick([string]$id, [string]$targetStr, [string]$kickId, [switch]$Angle) {
+    $script:LastFieldDiag = ''
     $el = ById $id 2500
-    if ($el -eq $null) { return $false }
+    if ($el -eq $null) {
+        $script:LastFieldDiag = ($id + '=missing')
+        return $false
+    }
     $kickEl = $null
     if (-not [string]::IsNullOrEmpty($kickId) -and $kickId -ne $id) {
         $kickEl = ById $kickId 800
     }
+    $lastRv = $null
     for ($si = 1; $si -le 3; $si++) {
         try { SetValue $el $targetStr } catch { }
         Start-Sleep -Milliseconds 180
@@ -218,10 +226,14 @@ function Set-FieldWithKick([string]$id, [string]$targetStr, [string]$kickId, [sw
         }
         Start-Sleep -Milliseconds 280
         $rv = ReadValue $el
+        $lastRv = $rv
         if ($rv -ne $null -and (SameNum $rv $targetStr -Angle:$Angle)) {
+            $script:LastFieldDiag = ''
             return $true
         }
     }
+    $gotStr = if ($lastRv -eq $null) { 'null' } else { $lastRv }
+    $script:LastFieldDiag = ("{0}(want={1},got={2})" -f $id, $targetStr, $gotStr)
     return $false
 }
 
@@ -379,7 +391,8 @@ function Place-ActiveObject([string]$tierTag, [switch]$WriteSize) {
     $okY = Set-FieldWithKick 'PositionVectorControl_Y' (Fmt $CenterY) 'PositionVectorControl_Z'
     $okZ = Set-FieldWithKick 'PositionVectorControl_Z' (Fmt $BaseZ) 'PositionVectorControl_X'
     if (-not ($okX -and $okY -and $okZ)) {
-        Fail 'furniture-position' ('position-set-unconfirmed tier=' + $tierTag)
+        $diagSuffix = if ([string]::IsNullOrEmpty($script:LastFieldDiag)) { '' } else { ' ' + $script:LastFieldDiag }
+        Fail 'furniture-position' ('position-set-unconfirmed tier=' + $tierTag + $diagSuffix)
     }
 
     if ($tierTag -ne 'Cuboid' -or [math]::Abs($RotationZ) -gt 0.001) {
@@ -555,12 +568,15 @@ elseif ($Mode -eq 'import_3ds') {
     # Entry 1 (measured): FurnitureImport icon button in the FurnitureCatalog object flyout.
     $impBtn = ById 'FurnitureImport' 1200
     if ($impBtn -eq $null) {
-        $fc = ById 'FurnitureCatalog' 2500
-        if ($fc -ne $null) {
-            [void](ClickEl $fc)
-            Start-Sleep -Milliseconds 900
-            $impBtn = ById 'FurnitureImport' 2000
+        $flyoutList = ById 'CatalogListBox' 400
+        if ($flyoutList -eq $null) {
+            $fc = ById 'FurnitureCatalog' 2500
+            if ($fc -ne $null) {
+                [void](ClickEl $fc)
+                Start-Sleep -Milliseconds 900
+            }
         }
+        $impBtn = ById 'FurnitureImport' 2000
     }
     if ($impBtn -ne $null) {
         [void](ClickEl $impBtn)
@@ -625,31 +641,39 @@ else {
     # Cuboid mode: ensure Cuboid controls are visible (switch back from catalog/3ds if needed).
     $widthEl = ById 'CuboidWidth' 1500
     if ($widthEl -eq $null) {
-        $fc = ById 'FurnitureCatalog' 2500
-        if ($fc -ne $null) {
-            [void](ClickEl $fc)
-            Start-Sleep -Milliseconds 800
-            $list = ById 'CatalogListBox' 2000
-            if ($list -ne $null) {
-                $lic = New-Object System.Windows.Automation.PropertyCondition(
-                    [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
-                    [System.Windows.Automation.ControlType]::ListItem)
-                $lis = $list.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lic)
-                for ($i = 0; $i -lt $lis.Count; $i++) {
-                    $li = $lis.Item($i)
-                    try {
-                        $lid = [string]$li.Current.AutomationId
-                        $lnm = [string]$li.Current.Name
-                        if ($lid.StartsWith('Basic') -and $lnm -eq $S_CUBOID) {
-                            try { $li.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch { [void](ClickEl $li) }
-                            Start-Sleep -Milliseconds 600
-                            break
-                        }
-                    } catch { }
-                }
+        $list = ById 'CatalogListBox' 500
+        if ($list -eq $null) {
+            $fc = ById 'FurnitureCatalog' 2500
+            if ($fc -ne $null) {
+                [void](ClickEl $fc)
+                Start-Sleep -Milliseconds 800
+                $list = ById 'CatalogListBox' 2000
+            }
+        }
+        if ($list -ne $null) {
+            $lic = New-Object System.Windows.Automation.PropertyCondition(
+                [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+                [System.Windows.Automation.ControlType]::ListItem)
+            $lis = $list.FindAll([System.Windows.Automation.TreeScope]::Descendants, $lic)
+            for ($i = 0; $i -lt $lis.Count; $i++) {
+                $li = $lis.Item($i)
+                try {
+                    $lid = [string]$li.Current.AutomationId
+                    $lnm = [string]$li.Current.Name
+                    if ($lid.StartsWith('Basic') -and $lnm -eq $S_CUBOID) {
+                        try { $li.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select() } catch { [void](ClickEl $li) }
+                        Start-Sleep -Milliseconds 600
+                        break
+                    }
+                } catch { }
             }
         }
         $widthEl = ById 'CuboidWidth' 2500
+        if ($widthEl -eq $null) {
+            EscOnce
+            Start-Sleep -Milliseconds 300
+            $widthEl = ById 'CuboidWidth' 1500
+        }
     }
     $lengthEl = ById 'CuboidLength' 2500
     $heightEl = ById 'CuboidHeight' 2500
@@ -660,7 +684,8 @@ else {
     $lOk = Set-FieldWithKick 'CuboidLength' (Fmt $Length) 'CuboidHeight'
     $hOk = Set-FieldWithKick 'CuboidHeight' (Fmt $Height) 'CuboidWidth'
     if (-not ($wOk -and $lOk -and $hOk)) {
-        Fail 'furniture-dimensions' 'cuboid-dimension-set-failed'
+        $diagSuffix = if ([string]::IsNullOrEmpty($script:LastFieldDiag)) { '' } else { ' ' + $script:LastFieldDiag }
+        Fail 'furniture-dimensions' ('cuboid-dimension-set-failed' + $diagSuffix)
     }
     Emit 'furniture-dimensions' 'ok'
 

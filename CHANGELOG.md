@@ -3,6 +3,16 @@
 > 版本号以 `CHANGELOG.md` 顶部为准；只有合入 `main` 时才对外发版。
 > 口径：PATCH 只修 bug，MINOR 加能力（旧产物照读），MAJOR 断兼容。
 
+## v0.13.1 — 2026-12-15
+
+### 修复
+
+- **3D 家具写入后复读误判全部失败与首次切换误关浮窗（`src/executor/uia/furniture.ps1`、`scripts/real_action.py`、`tests/test_furniture_3tier_uia.py`）**：
+  - 修复 `CleanNumStr` 在 PowerShell 5.1 中调用 `.Replace([char]0x00B0, '')` 触发 `Cannot convert value "" to type "System.Char"` 异常，导致 `SameNum` 退化为纯字符串比对（`Fmt` 输出 `"1.4"` vs DIALux 返回 `"1.400"`）从而误判 `position-set-unconfirmed` / `cuboid-dimension-set-failed` 的根因；
+  - 修复 Cuboid 回退与 `import_3ds` 分支在对象浮窗已展开时盲目点击 `FurnitureCatalog` 反向关掉浮窗（导致首件报 `cuboid-dimension-control-missing`）的问题，并在 Cuboid 选择后增加 `EscOnce` 兜底复查；
+  - `Set-FieldWithKick` 增加最近失败字段诊断（字段名、期望值、实读值），`real_action.py::_ch_place_furniture()` 在多级降级全败时附带完整 `tier_trace` 轨迹；
+  - 新增真实 `powershell.exe -NoProfile` 解析与 `Fmt`/`CleanNumStr`/`SameNum` 9 组回归测试。
+
 ## v0.13.0 — 2026-12-15
 
 ### 修复

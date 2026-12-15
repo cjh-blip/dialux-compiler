@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import base64
 import importlib.util
+import subprocess
 from pathlib import Path
 
+from src.core.env import NO_WINDOW
 from src.executor.uia.furniture import (
     FURNITURE_PS1,
     build_furniture_command,
@@ -356,3 +358,95 @@ def test_place_furniture_cancel_stops_fallback_immediately(monkeypatch):
     events = place_furniture(item, target_pid=1, cancel_check=lambda: True)
     assert len(calls) == 1
     assert events[-1].name == "cancelled" and events[-1].ok is False
+
+
+def test_furniture_ps1_ps51_parse_and_clean_same_num_runtime():
+    """真实 PowerShell 5.1 解析 furniture.ps1 零语法错，且抽取 Fmt/CleanNumStr/SameNum 实跑数值比较全过。"""
+    ps_path = str(FURNITURE_PS1).replace("'", "''")
+    script = f"""
+$ErrorActionPreference = 'Stop'
+$tokens = $null
+$errors = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile('{ps_path}', [ref]$tokens, [ref]$errors)
+if ($errors.Count -gt 0) {{
+    throw ("PARSE_ERRORS=" + ($errors | ForEach-Object {{ $_.ToString() }}) -join '; ')
+}}
+$script:Inv = [System.Globalization.CultureInfo]::InvariantCulture
+$funcs = $ast.FindAll({{ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }}, $false)
+foreach ($f in $funcs) {{
+    if ($f.Name -in @('Fmt', 'CleanNumStr', 'SameNum')) {{
+        Invoke-Expression $f.Extent.Text
+    }}
+}}
+$checks = @(
+    @('1.400', '1.4', $false, $true),
+    @('1.400 m', '1.4', $false, $true),
+    @('0.720', '0.72', $false, $true),
+    @('4.780', '4.78', $false, $true),
+    @('0.000', '0', $false, $true),
+    @("$([char]0x2212)0.500 m", '-0.5', $false, $true),
+    @("90.0$([char]0x00B0)", '90', $true, $true),
+    @('-90.0', '270', $true, $true),
+    @('1.400', '1.5', $false, $false)
+)
+foreach ($c in $checks) {{
+    $got = SameNum $c[0] $c[1] -Angle:$c[2]
+    if ($got -ne $c[3]) {{
+        throw ("MISMATCH: a=$($c[0]) b=$($c[1]) angle=$($c[2]) want=$($c[3]) got=$got")
+    }}
+}}
+Write-Output ("PS51_OK count=" + $checks.Count)
+"""
+    proc = subprocess.run(
+        ["powershell.exe", "-NoProfile", "-Command", script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        **NO_WINDOW,
+    )
+    assert proc.returncode == 0, f"PS 5.1 校验失败：stdout={proc.stdout!r} stderr={proc.stderr!r}"
+    assert "PS51_OK count=9" in proc.stdout
+
+
+def test_real_action_place_furniture_failure_includes_fallback_trace(monkeypatch):
+    """全层级失败时，_ch_place_furniture 错误信息保留末层前缀并附带降级轨迹。"""
+    class _Proc:
+        def __init__(self, cmd):
+            mode = _flag_value(cmd, "-Mode")
+            if mode == "catalog":
+                self.stdout = iter([
+                    "STEP furniture-tool ok pid=1 mode=catalog\n",
+                    "STEP furniture-position fail position-set-unconfirmed tier=B PositionVectorControl_X(want=1.4,got=1.400)\n",
+                ])
+            elif mode == "import_3ds":
+                self.stdout = iter([
+                    "STEP furniture-tool ok pid=1 mode=import_3ds\n",
+                    "STEP furniture-import fail import-file-dialog-stuck\n",
+                ])
+            else:
+                self.stdout = iter([
+                    "STEP furniture-tool ok pid=1 mode=cuboid\n",
+                    "STEP furniture-dimensions fail cuboid-dimension-set-failed CuboidWidth(want=1.4,got=1.400)\n",
+                ])
+            self.stderr = None
+
+        def wait(self, timeout=None):
+            return 1
+
+    monkeypatch.setattr("src.executor.uia.furniture.subprocess.Popen", lambda cmd, **kw: _Proc(cmd))
+    ra = _load_real_action()
+    item = _sample_3tier_item(fallback_chain=["B", "A", "Cuboid"])
+    ok, data, err = ra._ch_place_furniture(
+        {"furniture": item, "target_pid": 1, "save": False},
+        lambda _e: None,
+        lambda: False,
+    )
+    assert ok is False
+    assert err.startswith("写入家具尺寸：cuboid-dimension-set-failed")
+    assert "降级轨迹：" in err
+    assert "B:position-set-unconfirmed" in err
+    assert "A:import-file-dialog-stuck" in err
+    assert "Cuboid:cuboid-dimension-set-failed" in err
+    assert len(data["tier_trace"]) == 3
