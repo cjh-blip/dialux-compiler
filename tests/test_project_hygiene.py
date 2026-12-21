@@ -23,15 +23,15 @@ def test_prompts_three_modes_sections():
 
 
 def test_agents_no_plan_mode_str():
-    """TR-7.3：AGENTS.md 不含「Plan 模式」，且声明现役协作体系（DSH）。
+    """TR-7.3：AGENTS.md 不含「Plan 模式」，且声明现役协作体系（顶层会话直接执行）。
 
-    2026-09-05 换代：原断言要求 AGENTS.md 必须含「claude 子员工」，那是已停用的体系，
-    继续钉死会把废弃事实永久锁在文档里。改为断言现役体系关键词。
+    2026-09-05 / 2026-12 换代：移除对已退役体系与具体模型名的硬编码绑定，改为校验
+    「无旧 Plan 模式残留 + 声明现役顶层会话执行与模型跟随当前会话」。
     """
     text = (ROOT / "AGENTS.md").read_text(encoding="utf-8")
     assert "Plan 模式" not in text, "不应含「Plan 模式」字样"
-    assert "DSH" in text, "应声明现役执行体系 DSH"
-    assert "deepseek-v4-flash" in text, "应写明现役模型"
+    assert "当前 Agent / IDE 顶层会话" in text, "应声明现役执行口径"
+    assert "模型以当前会话配置为准" in text, "应写明模型以当前会话配置为准"
 
 
 def test_agentspec_points_to_agents_md():
