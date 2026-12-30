@@ -445,14 +445,18 @@ def place_furniture_batch(
     all_events: List[StepEvent] = []
     item_receipts: List[Dict[str, Any]] = []
     by_tier: Dict[str, int] = {"B": 0, "A": 0, "Cuboid": 0}
+    max_fail_limit = int(max_consecutive_failures or 0)
     placed = 0
     failed = 0
     consecutive_failures = 0
     circuit_broken = False
+    cancelled = False
+    saved_any = False
     total = len(items)
 
     for idx, item in enumerate(items):
         if cancel_check is not None and cancel_check():
+            cancelled = True
             ev = StepEvent("cancelled", "已停止", False, f"stopped at {idx}/{total}", 100.0)
             all_events.append(ev)
             if on_step is not None:
@@ -469,18 +473,23 @@ def place_furniture_batch(
             on_step=on_step,
         )
         all_events.extend(evs)
+        if any(e.name == "cancelled" for e in evs) or (cancel_check is not None and cancel_check()):
+            cancelled = True
+            break
         rec = extract_tier_receipt(item, evs)
         item_receipts.append(rec)
         if rec["ok"]:
             placed += 1
             consecutive_failures = 0
+            if item_save:
+                saved_any = True
             ht = rec["hit_tier"]
             if ht in by_tier:
                 by_tier[ht] += 1
         else:
             failed += 1
             consecutive_failures += 1
-            if max_consecutive_failures > 0 and consecutive_failures >= max_consecutive_failures:
+            if max_fail_limit > 0 and consecutive_failures >= max_fail_limit:
                 circuit_broken = True
                 ev = StepEvent(
                     "furniture-circuit-break",
@@ -496,7 +505,10 @@ def place_furniture_batch(
 
     summary = {
         "steps": len(all_events),
-        "save": bool(save),
+        "save": saved_any,
+        "save_requested": bool(save),
+        "saved": saved_any,
+        "cancelled": cancelled,
         "requested": total,
         "placed": placed,
         "failed": failed,

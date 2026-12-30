@@ -84,6 +84,12 @@ def calculate(
                 logger.debug("计算驱动输出（非 STEP）：%s", line.rstrip())
             continue
         name, ok, detail = parsed
+        parts = line.strip().split(None, 3)
+        raw_status = parts[2] if len(parts) >= 3 else ""
+        is_warn = name == "calc-save" and raw_status == "warn"
+        if is_warn:
+            ok = True
+            detail = f"warn {detail}".strip()
         event = StepEvent(
             name=name,
             title=_STEPS.get(name, name),

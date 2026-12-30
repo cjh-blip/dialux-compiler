@@ -3,6 +3,21 @@
 > 版本号以 `CHANGELOG.md` 顶部为准；只有合入 `main` 时才对外发版。
 > 口径：PATCH 只修 bug，MINOR 加能力（旧产物照读），MAJOR 断兼容。
 
+## v0.13.3 — 2026-12-30
+
+### 修复
+
+- **DXF 解析防误判加固（`src/parser/dxf.py`）**：
+  - 将 `ParseConfig.room_layers` 恢复为 `["ROOM", "SPACE", "房间", "0"]`，改为仅在主路径无房间候选时才回退扫描 `WALL`/`墙` 闭合轮廓（过滤细长剪力墙条与柱子），避免建筑 DXF 误生假房间/假家具；
+  - 默认 `LIGHT`/`LUMINAIRE`/`LAMP`/`灯具` 图层矩形灯具识别升级为 `Shapely minimum_rotated_rectangle` 矩形度校验（`>= 0.92`）与真实旋转边长测量，覆盖 `LWPOLYLINE`/`POLYLINE` 与 `1200×200 mm` 条形灯，拒绝 L 形/三角形/折线并修正 45° 旋转条形灯分类。
+- **家具 UIA 工具守卫、平面视图切换与批量熔断诚实性（`src/executor/uia/furniture.ps1`、`furniture.py`）**：
+  - `$toolReady` 改为检查 `FurnitureCatalog` / `CuboidWidth`，不再被灯具工具共用的 `aid_DrawPoint` 误判；
+  - `buttonFloorPlan` 改用 `TogglePattern`（仅在无 `TogglePattern` 且控件可用时才回退 `ClickEl`）并回报切换后状态；
+  - `RotationVectorControl_X/Y` 归零增加 fast-path（已为 0 时跳过焦点踢出，非 0 归零失败输出 `furniture-rot-warn`）；
+  - `place_furniture_batch` 增加连续失败熔断（`max_consecutive_failures=3`，兼容 `None`），熔断/取消时诚实返回 `saved=False`、`save_requested` 与 `cancelled`。
+- **计算完成后自动保存保护（`src/executor/uia/calc.ps1`、`calc.py`、`scripts/real_action.py`）**：
+  - 默认开启 `-SaveAfter`，保存后轮询 `#32770` 另存为弹窗并按 `Esc` 干净关闭（避免未保存工程卡死），调用异常/弹窗跳过时发射 `STEP calc-save warn`（`calc.py` 保留 warn 信息但不阻断 `calc-done`）。
+
 ## v0.13.2 — 2026-12-15
 
 ### 修复

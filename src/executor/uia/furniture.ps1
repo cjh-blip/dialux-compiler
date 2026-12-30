@@ -394,13 +394,23 @@ function Place-ActiveObject([string]$tierTag, [switch]$WriteSize) {
     }
 
     if ($tierTag -ne 'Cuboid' -or [math]::Abs($RotationZ) -gt 0.001) {
-        $rotXEl = ById 'RotationVectorControl_X' 1000
+        $rotXEl = ById 'RotationVectorControl_X' 400
         if ($rotXEl -ne $null) {
-            [void](Set-FieldWithKick 'RotationVectorControl_X' '0' 'RotationVectorControl_Y' -Angle)
+            $curRX = ''
+            try { $curRX = $rotXEl.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { }
+            if (-not (SameNum $curRX '0' -Angle)) {
+                $okRX = Set-FieldWithKick 'RotationVectorControl_X' '0' 'RotationVectorControl_Y' -Angle
+                if (-not $okRX) { Emit 'furniture-rot-warn' 'ok' ('axis=X val=' + $curRX + ' tier=' + $tierTag) }
+            }
         }
-        $rotYEl = ById 'RotationVectorControl_Y' 1000
+        $rotYEl = ById 'RotationVectorControl_Y' 400
         if ($rotYEl -ne $null) {
-            [void](Set-FieldWithKick 'RotationVectorControl_Y' '0' 'RotationVectorControl_Z' -Angle)
+            $curRY = ''
+            try { $curRY = $rotYEl.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value } catch { }
+            if (-not (SameNum $curRY '0' -Angle)) {
+                $okRY = Set-FieldWithKick 'RotationVectorControl_Y' '0' 'RotationVectorControl_Z' -Angle
+                if (-not $okRY) { Emit 'furniture-rot-warn' 'ok' ('axis=Y val=' + $curRY + ' tier=' + $tierTag) }
+            }
         }
         $rotEl = ById 'RotationVectorControl_Z' 1500
         if ($rotEl -ne $null) {
@@ -508,17 +518,24 @@ Emit 'furniture-tool' 'ok' ('pid=' + $proc.Id + ' mode=' + $Mode)
 
 $floor = ById 'buttonFloorPlan' 1000
 if ($floor -ne $null) {
-    $toggled = $false
+    $hasToggle = $false
+    $stateAfter = 'unknown'
+    $floorEnabled = $false
+    try { $floorEnabled = [bool]$floor.Current.IsEnabled } catch { }
     try {
         $tp = $floor.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        $hasToggle = $true
         if ($tp.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
             $tp.Toggle()
+            Start-Sleep -Milliseconds 300
         }
-        $toggled = $true
+        $stateAfter = [string]$tp.Current.ToggleState
     } catch { }
-    if (-not $toggled) {
+    if ((-not $hasToggle) -and $floorEnabled) {
         [void](ClickEl $floor)
+        $stateAfter = 'clicked'
     }
+    Emit 'furniture-floorplan' 'ok' ('toggle=' + $hasToggle + ' state=' + $stateAfter + ' enabled=' + $floorEnabled)
     Start-Sleep -Milliseconds 700
 }
 $viewAll = ById 'CadCommandButtonViewAll' 1000

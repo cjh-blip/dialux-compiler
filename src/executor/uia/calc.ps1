@@ -4,6 +4,7 @@
 ##   STEP calc-win    ok|fail <pid=.. frame=..>
 ##   STEP calc-start  ok|fail <enabled=.. label=..>
 ##   STEP calc-wait   ok|fail <via=label|result sec=..>
+##   STEP calc-save   ok|warn <optional detail>
 ##   STEP calc-done   ok
 ##
 ## Why a separate script instead of reusing ugr.ps1: UGR needs a calculation
@@ -169,9 +170,53 @@ if ($SaveAfter) {
             try {
                 $saveBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
                 Start-Sleep -Milliseconds 1200
-                Emit 'calc-save' 'ok'
+                $saveSw = [Diagnostics.Stopwatch]::StartNew()
+                $saveAsDismissed = $false
+                $dialogCond = New-Object System.Windows.Automation.PropertyCondition(
+                    [System.Windows.Automation.AutomationElement]::ClassNameProperty, '#32770')
+                $rootEl = [System.Windows.Automation.AutomationElement]::RootElement
+                while ($saveSw.Elapsed.TotalSeconds -lt 8) {
+                    $dlgs = $null
+                    try {
+                        $dlgs = $rootEl.FindAll([System.Windows.Automation.TreeScope]::Children, $dialogCond)
+                    } catch { }
+                    if ($dlgs -ne $null -and $dlgs.Count -gt 0) {
+                        $hitDlg = $false
+                        foreach ($d in $dlgs) {
+                            $dPid = 0
+                            try { $dPid = $d.Current.ProcessId } catch { }
+                            if ($dPid -eq $proc.Id) {
+                                $hitDlg = $true
+                                try {
+                                    Add-Type -AssemblyName System.Windows.Forms -ErrorAction SilentlyContinue
+                                    [System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+                                } catch { }
+                                break
+                            }
+                        }
+                        if ($hitDlg) {
+                            $saveAsDismissed = $true
+                            Start-Sleep -Milliseconds 400
+                            break
+                        }
+                    }
+                    $curName = ''
+                    $curResp = $true
+                    try { $curName = $win.Current.Name } catch { $curResp = $false }
+                    if ($curResp -and $saveSw.Elapsed.TotalSeconds -ge 1.0) {
+                        $settled = $true
+                        try { $settled = (-not [bool]$saveBtn.Current.IsEnabled) -or (-not $curName.EndsWith('*')) } catch { }
+                        if ($settled) { break }
+                    }
+                    Start-Sleep -Milliseconds 400
+                }
+                if ($saveAsDismissed) {
+                    Emit 'calc-save' 'warn' 'skip=save-as-dialog-dismissed'
+                } else {
+                    Emit 'calc-save' 'ok'
+                }
             } catch {
-                Emit 'calc-save' 'ok' 'skip=save-invoke-failed'
+                Emit 'calc-save' 'warn' 'skip=save-invoke-failed'
             }
         } else {
             Emit 'calc-save' 'ok' 'skip=save-unavailable'

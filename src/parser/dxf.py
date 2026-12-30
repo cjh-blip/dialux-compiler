@@ -169,7 +169,7 @@ class ParseConfig:
     """解析规则。"""
 
     # 房间轮廓来源：这些图层上的 LWPOLYLINE/POLYLINE 视为房间（分支 A）
-    room_layers: List[str] = field(default_factory=lambda: ["ROOM", "SPACE", "房间", "WALL", "墙", "0"])
+    room_layers: List[str] = field(default_factory=lambda: ["ROOM", "SPACE", "房间", "0"])
     # 房间分解轮廓（LINE/ARC）所在图层（分支 B）
     room_edge_layers: List[str] = field(default_factory=lambda: ["0"])
     # 灯具块名 (INSERT 的 block 名) 视为灯具
@@ -536,6 +536,92 @@ def extract_rooms(doc: ezdxf.document.Drawing, cfg: ParseConfig) -> List[Room]:
     logger.info("面 pass：收面环候选 %d 个（家具量级 %.2f~%.2f m²）",
                 n_face_kept, MIN_AREA_M2, FURNITURE_AREA_M2)
 
+    # 分支 A-fallback：仅当主路径（ROOM/SPACE/房间/0 与 LINE+ARC）没有任何房间级候选时，
+    # 才回退扫描 WALL/墙 图层上的闭合轮廓（过滤剪力墙条/柱子等细长或小面积构件，且绝不
+    # 把 WALL/墙 小闭合环混入家具候选）。
+    from ._chain import count_short_edges as _fallback_short_edges, SAWTOOTH_EDGE_M as _FB_SAW
+
+    has_room_candidate = any(
+        _face_area(r.polygon) > FURNITURE_AREA_M2
+        or (
+            _face_area(r.polygon) > ARC_RING_MIN_AREA_M2
+            and r.closed_outline
+            and _fallback_short_edges(r.polygon, _FB_SAW) == 0
+        )
+        or (
+            _face_area(r.polygon) > ARC_RING_MIN_AREA_M2
+            and r.max_arc_radius >= WALL_ARC_RADIUS_M
+        )
+        for r in rooms
+    )
+    if not has_room_candidate:
+        wall_fallback_layers = {"WALL", "墙"} - room_layers
+        if wall_fallback_layers:
+            from shapely.geometry import Polygon as _ShapelyPolygon
+
+            wall_fb_kept = 0
+            for entity in doc.modelspace():
+                dxf_type = entity.dxftype()
+                if dxf_type not in ("LWPOLYLINE", "POLYLINE", "CIRCLE"):
+                    continue
+                if _entity_layer(entity) not in wall_fallback_layers:
+                    continue
+                is_closed = True if dxf_type == "CIRCLE" else _entity_closed(entity)
+                if not is_closed:
+                    continue
+                try:
+                    if dxf_type == "CIRCLE":
+                        center = entity.dxf.center
+                        radius = float(entity.dxf.radius)
+                        if radius <= 0:
+                            continue
+                        points = _sample_circle(float(center[0]), float(center[1]), radius)
+                        circle_r = to_m(radius)
+                    else:
+                        points = _polyline_points(entity, dxf_type)
+                        circle_r = 0.0
+                except Exception as e:  # noqa: BLE001
+                    logger.debug("WALL 回退取顶点失败 handle=%s: %s", entity.dxf.handle, e)
+                    continue
+                if len(points) < 3:
+                    continue
+                polygon = [
+                    [float(to_m(x) - cfg.origin[0]), float(to_m(y) - cfg.origin[1])]
+                    for x, y in points
+                ]
+                area_m2 = _face_area(polygon)
+                if area_m2 < ARC_RING_MIN_AREA_M2:
+                    continue
+                try:
+                    sp = _ShapelyPolygon(polygon)
+                    if not sp.is_valid:
+                        sp = sp.buffer(0)
+                    if sp.is_empty or sp.area < ARC_RING_MIN_AREA_M2:
+                        continue
+                    mrr_coords = list(sp.minimum_rotated_rectangle.exterior.coords)
+                    if len(mrr_coords) < 4:
+                        continue
+                    e1 = math.hypot(mrr_coords[1][0] - mrr_coords[0][0], mrr_coords[1][1] - mrr_coords[0][1])
+                    e2 = math.hypot(mrr_coords[2][0] - mrr_coords[1][0], mrr_coords[2][1] - mrr_coords[1][1])
+                    short_m, long_m = min(e1, e2), max(e1, e2)
+                    if short_m < 0.8 or (long_m / max(short_m, 1e-6)) > 12.0:
+                        continue
+                except Exception:  # noqa: BLE001
+                    continue
+                rid = entity.dxf.handle or f"WALL_{id(entity):x}"
+                rooms.append(Room(
+                    id=rid,
+                    name=rid,
+                    polygon=polygon,
+                    layer=_entity_layer(entity),
+                    closed=True,
+                    closed_outline=True,
+                    max_arc_radius=circle_r,
+                ))
+                wall_fb_kept += 1
+            if wall_fb_kept:
+                logger.info("WALL/墙 图层回退：识别房间候选 %d 个", wall_fb_kept)
+
     # 去重 + 可选 auto_close
     rooms = dedup_rooms(rooms, rel_tol_centroid=1e-3, rel_tol_area=5e-2,
                         prefer_layers={WALL_RING_LAYER})
@@ -674,46 +760,61 @@ def extract_luminaires(doc: ezdxf.document.Drawing, cfg: ParseConfig) -> List[Lu
                 rect_seq, w_min, w_max, h_min, h_max,
             )
     else:
-        # 缺省矩形面板灯识别：仅针对显式灯具图层（LIGHT/LUMINAIRE/LAMP/灯具）上的闭合
-        # LWPOLYLINE 矩形，两邻边落在常规 LED 面板/条形灯区间 [250, 1600] mm（转米后判断，
-        # 不受图纸单位影响），避免未配 luminaire_rect_wh_range_mm 时灯具图静默变 0 盏。
+        # 缺省矩形面板/条形灯识别：仅针对显式灯具图层（LIGHT/LUMINAIRE/LAMP/灯具）上的闭合
+        # LWPOLYLINE/POLYLINE 矩形。使用 Shapely minimum_rotated_rectangle 验证矩形度
+        # （poly.area / mrr.area >= 0.92）并量测真实旋转边长，避免 L 形/三角形/折线误判与
+        # 45° 旋转条形灯误分类。
+        from shapely.geometry import Polygon as _ShapelyPolygon
+
         panel_layers = {"LIGHT", "LUMINAIRE", "LAMP", "灯具"}
         panel_seq = 0
-        for entity in doc.modelspace().query("LWPOLYLINE"):
-            layer_name = str(entity.dxf.layer or "").strip().upper()
+        for entity in doc.modelspace():
+            dxf_type = entity.dxftype()
+            if dxf_type not in ("LWPOLYLINE", "POLYLINE"):
+                continue
+            layer_name = _entity_layer(entity)
             if layer_name not in panel_layers:
                 continue
-            pts_raw = _polyline_points(entity, "LWPOLYLINE")
+            pts_raw = _polyline_points(entity, dxf_type)
             if len(pts_raw) < 4:
                 continue
-            is_closed = bool(getattr(entity, "closed", False))
+            is_closed = _entity_closed(entity)
             if not is_closed:
                 dx0 = pts_raw[0][0] - pts_raw[-1][0]
                 dy0 = pts_raw[0][1] - pts_raw[-1][1]
                 if convert_to_meters(math.hypot(dx0, dy0), units) > CLOSE_TOLERANCE_METERS:
                     continue
             pts_m = [(to_m(p[0]), to_m(p[1])) for p in pts_raw]
-            xs = [p[0] for p in pts_m]
-            ys = [p[1] for p in pts_m]
-            w_m = max(xs) - min(xs)
-            h_m = max(ys) - min(ys)
-            if not (0.25 <= w_m <= 1.60 and 0.25 <= h_m <= 1.60):
+            poly = _ShapelyPolygon(pts_m)
+            if not poly.is_valid or poly.is_empty or poly.area <= 1e-6:
                 continue
-            w_mm = round(w_m * 1000.0, 1)
-            h_mm = round(h_m * 1000.0, 1)
-            cx_m = (min(xs) + max(xs)) * 0.5
-            cy_m = (min(ys) + max(ys)) * 0.5
+            mrr = poly.minimum_rotated_rectangle
+            if mrr.is_empty or mrr.area <= 1e-6:
+                continue
+            if (poly.area / mrr.area) < 0.92:
+                continue
+            mrr_coords = list(mrr.exterior.coords)
+            if len(mrr_coords) < 4:
+                continue
+            e1 = math.hypot(mrr_coords[1][0] - mrr_coords[0][0], mrr_coords[1][1] - mrr_coords[0][1])
+            e2 = math.hypot(mrr_coords[2][0] - mrr_coords[1][0], mrr_coords[2][1] - mrr_coords[1][1])
+            short_m, long_m = min(e1, e2), max(e1, e2)
+            if not (0.10 <= short_m <= 1.60 and 0.25 <= long_m <= 1.80):
+                continue
+            long_mm = round(long_m * 1000.0, 1)
+            short_mm = round(short_m * 1000.0, 1)
+            centroid = mrr.centroid
             lumis.append(Luminaire(
-                symbol=f"PANEL-{w_mm:.0f}x{h_mm:.0f}-{panel_seq}",
-                x=cx_m - cfg.origin[0],
-                y=cy_m - cfg.origin[1],
+                symbol=f"PANEL-{long_mm:.0f}x{short_mm:.0f}-{panel_seq}",
+                x=float(centroid.x) - cfg.origin[0],
+                y=float(centroid.y) - cfg.origin[1],
                 z=0.0,
-                kind=classify_rect_luminaire(w_mm, h_mm),
+                kind=classify_rect_luminaire(long_mm, short_mm),
                 attrs={
-                    "rect_w_mm": w_mm,
-                    "rect_h_mm": h_mm,
-                    "w_mm": w_mm,
-                    "h_mm": h_mm,
+                    "rect_w_mm": long_mm,
+                    "rect_h_mm": short_mm,
+                    "w_mm": long_mm,
+                    "h_mm": short_mm,
                     "layer": entity.dxf.layer or "LIGHT",
                 },
             ))
