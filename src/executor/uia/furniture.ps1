@@ -394,6 +394,14 @@ function Place-ActiveObject([string]$tierTag, [switch]$WriteSize) {
     }
 
     if ($tierTag -ne 'Cuboid' -or [math]::Abs($RotationZ) -gt 0.001) {
+        $rotXEl = ById 'RotationVectorControl_X' 1000
+        if ($rotXEl -ne $null) {
+            [void](Set-FieldWithKick 'RotationVectorControl_X' '0' 'RotationVectorControl_Y' -Angle)
+        }
+        $rotYEl = ById 'RotationVectorControl_Y' 1000
+        if ($rotYEl -ne $null) {
+            [void](Set-FieldWithKick 'RotationVectorControl_Y' '0' 'RotationVectorControl_Z' -Angle)
+        }
         $rotEl = ById 'RotationVectorControl_Z' 1500
         if ($rotEl -ne $null) {
             [void](Set-FieldWithKick 'RotationVectorControl_Z' (Fmt $RotationZ) 'PositionVectorControl_X' -Angle)
@@ -500,7 +508,17 @@ Emit 'furniture-tool' 'ok' ('pid=' + $proc.Id + ' mode=' + $Mode)
 
 $floor = ById 'buttonFloorPlan' 1000
 if ($floor -ne $null) {
-    try { $floor.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { }
+    $toggled = $false
+    try {
+        $tp = $floor.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern)
+        if ($tp.Current.ToggleState -ne [System.Windows.Automation.ToggleState]::On) {
+            $tp.Toggle()
+        }
+        $toggled = $true
+    } catch { }
+    if (-not $toggled) {
+        [void](ClickEl $floor)
+    }
     Start-Sleep -Milliseconds 700
 }
 $viewAll = ById 'CadCommandButtonViewAll' 1000

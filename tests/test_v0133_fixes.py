@@ -47,6 +47,9 @@ def test_furniture_ps1_ascii_parse_and_tool_guard() -> None:
     text = raw.decode("ascii")
     assert "$toolReady = ((ById 'FurnitureCatalog'" in text
     assert "$toolReady = ((ById 'aid_DrawPoint'" not in text
+    assert "TogglePattern" in text
+    assert "RotationVectorControl_X" in text
+    assert "RotationVectorControl_Y" in text
     _ps51_parse_check(FURN_PS1)
 
 
