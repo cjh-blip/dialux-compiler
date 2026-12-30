@@ -434,10 +434,11 @@ def place_furniture_batch(
     target_pid: int = 0,
     save: bool = True,
     timeout_s: int = 180,
+    max_consecutive_failures: int = 3,
     cancel_check: Optional[Callable[[], bool]] = None,
     on_step: Optional[Callable[[StepEvent], None]] = None,
 ) -> Tuple[List[StepEvent], Dict[str, Any]]:
-    """批量摆放家具：仅末件保存，逐件回报命中层级与汇总计数。"""
+    """批量摆放家具：仅末件保存，逐件回报命中层级与汇总计数；连续失败达阈值即熔断。"""
     if not items:
         raise ValueError("家具批量清单不能为空")
 
@@ -446,6 +447,8 @@ def place_furniture_batch(
     by_tier: Dict[str, int] = {"B": 0, "A": 0, "Cuboid": 0}
     placed = 0
     failed = 0
+    consecutive_failures = 0
+    circuit_broken = False
     total = len(items)
 
     for idx, item in enumerate(items):
@@ -470,11 +473,26 @@ def place_furniture_batch(
         item_receipts.append(rec)
         if rec["ok"]:
             placed += 1
+            consecutive_failures = 0
             ht = rec["hit_tier"]
             if ht in by_tier:
                 by_tier[ht] += 1
         else:
             failed += 1
+            consecutive_failures += 1
+            if max_consecutive_failures > 0 and consecutive_failures >= max_consecutive_failures:
+                circuit_broken = True
+                ev = StepEvent(
+                    "furniture-circuit-break",
+                    "家具批量熔断",
+                    False,
+                    f"consecutive_failures={consecutive_failures} at {idx + 1}/{total}",
+                    100.0,
+                )
+                all_events.append(ev)
+                if on_step is not None:
+                    on_step(ev)
+                break
 
     summary = {
         "steps": len(all_events),
@@ -482,6 +500,7 @@ def place_furniture_batch(
         "requested": total,
         "placed": placed,
         "failed": failed,
+        "circuit_broken": circuit_broken,
         "by_tier": by_tier,
         "items": item_receipts,
     }

@@ -547,6 +547,7 @@ def _ch_calculate(params: Dict[str, Any], emit: Any, cancel: Any) -> Tuple[bool,
         timeout_s=int(params.get("timeout_s") or 900),
         calc_button_id=str(params.get("calc_button_id") or ""),
         target_pid=int(params.get("target_pid") or 0),
+        save_after=True if params.get("save_after") is None else bool(params.get("save_after")),
         cancel_check=cancel,
         on_step=emit,
     )

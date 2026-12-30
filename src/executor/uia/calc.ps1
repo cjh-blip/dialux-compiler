@@ -18,7 +18,8 @@ param(
     [int]$CalcTimeoutMs = 600000,
     [string]$CalcButtonId = '',
     # >0 = operate on exactly this process (WMI-launched evo has MainWindowHandle=0)
-    [int]$TargetPid = 0
+    [int]$TargetPid = 0,
+    [switch]$SaveAfter
 )
 $ErrorActionPreference = 'Continue'
 Add-Type -AssemblyName UIAutomationClient
@@ -159,5 +160,25 @@ if (-not $done) {
     Fail 'calc-wait' ('calculation-timeout sec=' + [int]$sw.Elapsed.TotalSeconds)
 }
 Emit 'calc-wait' 'ok' ('via=' + $via + ' sec=' + [int]$sw.Elapsed.TotalSeconds)
+if ($SaveAfter) {
+    $saveBtn = ById 'Save' 2000
+    if ($saveBtn -ne $null) {
+        $saveEnabled = $false
+        try { $saveEnabled = [bool]$saveBtn.Current.IsEnabled } catch { }
+        if ($saveEnabled) {
+            try {
+                $saveBtn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
+                Start-Sleep -Milliseconds 1200
+                Emit 'calc-save' 'ok'
+            } catch {
+                Emit 'calc-save' 'ok' 'skip=save-invoke-failed'
+            }
+        } else {
+            Emit 'calc-save' 'ok' 'skip=save-unavailable'
+        }
+    } else {
+        Emit 'calc-save' 'ok' 'skip=save-unavailable'
+    }
+}
 Emit 'calc-done' 'ok'
 exit 0

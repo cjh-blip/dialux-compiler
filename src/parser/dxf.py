@@ -169,7 +169,7 @@ class ParseConfig:
     """解析规则。"""
 
     # 房间轮廓来源：这些图层上的 LWPOLYLINE/POLYLINE 视为房间（分支 A）
-    room_layers: List[str] = field(default_factory=lambda: ["ROOM", "SPACE", "房间", "0"])
+    room_layers: List[str] = field(default_factory=lambda: ["ROOM", "SPACE", "房间", "WALL", "墙", "0"])
     # 房间分解轮廓（LINE/ARC）所在图层（分支 B）
     room_edge_layers: List[str] = field(default_factory=lambda: ["0"])
     # 灯具块名 (INSERT 的 block 名) 视为灯具
@@ -673,6 +673,53 @@ def extract_luminaires(doc: ezdxf.document.Drawing, cfg: ParseConfig) -> List[Lu
                 "LINE-矩形灯具环匹配：%d 个（DXF 原始单位：W∈[%.2f,%.2f] H∈[%.2f,%.2f]）",
                 rect_seq, w_min, w_max, h_min, h_max,
             )
+    else:
+        # 缺省矩形面板灯识别：仅针对显式灯具图层（LIGHT/LUMINAIRE/LAMP/灯具）上的闭合
+        # LWPOLYLINE 矩形，两邻边落在常规 LED 面板/条形灯区间 [250, 1600] mm（转米后判断，
+        # 不受图纸单位影响），避免未配 luminaire_rect_wh_range_mm 时灯具图静默变 0 盏。
+        panel_layers = {"LIGHT", "LUMINAIRE", "LAMP", "灯具"}
+        panel_seq = 0
+        for entity in doc.modelspace().query("LWPOLYLINE"):
+            layer_name = str(entity.dxf.layer or "").strip().upper()
+            if layer_name not in panel_layers:
+                continue
+            pts_raw = _polyline_points(entity, "LWPOLYLINE")
+            if len(pts_raw) < 4:
+                continue
+            is_closed = bool(getattr(entity, "closed", False))
+            if not is_closed:
+                dx0 = pts_raw[0][0] - pts_raw[-1][0]
+                dy0 = pts_raw[0][1] - pts_raw[-1][1]
+                if convert_to_meters(math.hypot(dx0, dy0), units) > CLOSE_TOLERANCE_METERS:
+                    continue
+            pts_m = [(to_m(p[0]), to_m(p[1])) for p in pts_raw]
+            xs = [p[0] for p in pts_m]
+            ys = [p[1] for p in pts_m]
+            w_m = max(xs) - min(xs)
+            h_m = max(ys) - min(ys)
+            if not (0.25 <= w_m <= 1.60 and 0.25 <= h_m <= 1.60):
+                continue
+            w_mm = round(w_m * 1000.0, 1)
+            h_mm = round(h_m * 1000.0, 1)
+            cx_m = (min(xs) + max(xs)) * 0.5
+            cy_m = (min(ys) + max(ys)) * 0.5
+            lumis.append(Luminaire(
+                symbol=f"PANEL-{w_mm:.0f}x{h_mm:.0f}-{panel_seq}",
+                x=cx_m - cfg.origin[0],
+                y=cy_m - cfg.origin[1],
+                z=0.0,
+                kind=classify_rect_luminaire(w_mm, h_mm),
+                attrs={
+                    "rect_w_mm": w_mm,
+                    "rect_h_mm": h_mm,
+                    "w_mm": w_mm,
+                    "h_mm": h_mm,
+                    "layer": entity.dxf.layer or "LIGHT",
+                },
+            ))
+            panel_seq += 1
+        if panel_seq:
+            logger.info("默认灯具图层矩形面板灯匹配：%d 个", panel_seq)
 
     # 按 (x, y) 1mm 精度去重（CAD 图层常重复绘制同位置灯具）
     DEDUP_TOL_MM = 1.0

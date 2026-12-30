@@ -31,6 +31,7 @@ _STEPS = {
     "calc-start": "点开始计算",
     "calc-skip": "结果已是最新",
     "calc-wait": "等计算完成",
+    "calc-save": "保存计算结果",
     "calc-done": "计算完成",
 }
 
@@ -41,6 +42,7 @@ def calculate(
     timeout_s: int = 900,
     calc_button_id: str = "",
     target_pid: int = 0,
+    save_after: bool = True,
     cancel_check: Optional[callable] = None,
     on_step: Optional[callable] = None,
 ) -> List[StepEvent]:
@@ -57,6 +59,8 @@ def calculate(
         cmd += ["-CalcButtonId", calc_button_id]
     if target_pid and int(target_pid) > 0:
         cmd += ["-TargetPid", str(int(target_pid))]
+    if save_after:
+        cmd.append("-SaveAfter")
     try:
         proc = subprocess.Popen(
             cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,

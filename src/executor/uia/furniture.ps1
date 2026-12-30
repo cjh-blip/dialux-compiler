@@ -481,7 +481,8 @@ SetFgHandle $script:hMain
 # =========================================================
 # 2. Ensure FurnitureTool is active
 # =========================================================
-$toolReady = ((ById 'aid_DrawPoint' 1200) -ne $null) -or ((ById 'CuboidWidth' 1200) -ne $null)
+# Note: Luminaire tool ALSO exposes aid_DrawPoint, so check furniture-exclusive controls only.
+$toolReady = ((ById 'FurnitureCatalog' 1200) -ne $null) -or ((ById 'CuboidWidth' 1200) -ne $null)
 if (-not $toolReady) {
     $construction = ById 'MenuGotoConstructionMode'
     if ($construction -eq $null) { Fail 'furniture-tool' 'construction-menu-missing' }
@@ -492,7 +493,7 @@ if (-not $toolReady) {
     if ($furnitureTool -eq $null) { Fail 'furniture-tool' 'furniture-menu-item-missing' }
     $furnitureTool.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke()
     Start-Sleep -Milliseconds 1000
-    $toolReady = ((ById 'aid_DrawPoint' 2500) -ne $null) -or ((ById 'CuboidWidth' 2000) -ne $null)
+    $toolReady = ((ById 'FurnitureCatalog' 2500) -ne $null) -or ((ById 'CuboidWidth' 2000) -ne $null)
     if (-not $toolReady) { Fail 'furniture-tool' 'furniture-tool-not-active' }
 }
 Emit 'furniture-tool' 'ok' ('pid=' + $proc.Id + ' mode=' + $Mode)
